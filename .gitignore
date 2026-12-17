@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+resume/
+*.pkl
+data/raw/
+data/retail.db
+data/stats.json

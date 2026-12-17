@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>经营数据 Agent</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 880px; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.4rem; }
+  .row { display: flex; gap: .5rem; }
+  input { flex: 1; padding: .6rem; font-size: 1rem; border: 1px solid #bbb; border-radius: 6px; }
+  button { padding: .6rem 1.2rem; font-size: 1rem; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+  .chip { display: inline-block; margin: .25rem .25rem 0 0; padding: .25rem .6rem; border: 1px solid #ccc;
+          border-radius: 999px; font-size: .85rem; cursor: pointer; background: #f6f6f6; }
+  pre { background: #f4f4f5; padding: .8rem; border-radius: 6px; overflow-x: auto; font-size: .85rem; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1rem; font-size: .9rem; }
+  th, td { border: 1px solid #ddd; padding: .4rem .6rem; text-align: left; }
+  th { background: #f4f4f5; }
+  .err { color: #b91c1c; }
+  .meta { color: #666; font-size: .85rem; }
+  canvas { width: 100%; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<h1>经营数据 Agent</h1>
+<p class="meta">自然语言问数 → SQL → 只读查询。数据: UCI Online Retail II (2009-12 ~ 2011-12, GBP)</p>
+<div class="row">
+  <input id="q" placeholder="例如: 2011年每月销售额趋势" onkeydown="if(event.key==='Enter')ask()">
+  <button onclick="ask()">查询</button>
+</div>
+<div id="chips"></div>
+<div id="out"></div>
+<script>
+const out = document.getElementById('out');
+fetch('/examples').then(r => r.json()).then(d => {
+  document.getElementById('chips').innerHTML =
+    d.examples.map(e => `<span class="chip" onclick="document.getElementById('q').value='${e}';ask()">${e}</span>`).join('');
+});
+async function ask() {
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  out.innerHTML = '<p class="meta">查询中…</p>';
+  const r = await fetch('/ask', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify({question: q})});
+  const d = await r.json();
+  if (!r.ok) { out.innerHTML = `<p class="err">${d.detail || '查询失败'}</p>`; return; }
+  const esc = s => String(s).replace(/[&<>"']/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let html = `<p class="meta">引擎: ${esc(d.engine)} · ${d.row_count} 行 · ${d.elapsed_ms} ms</p>
+              <p><strong>${esc(d.conclusion || '')}</strong></p>
+              <pre>${esc(d.sql)}</pre>`;
+  if (d.chart.type === 'kpi') html += `<h2>${d.chart.value}</h2>`;
+  if (d.chart.type === 'bar' || d.chart.type === 'line')
+    html += '<canvas id="cv" height="280"></canvas>';
+  html += '<table><tr>' + d.columns.map(c => `<th>${esc(c)}</th>`).join('') + '</tr>' +
+    d.rows.map(row => '<tr>' + row.map(v => `<td>${esc(v ?? '')}</td>`).join('') + '</tr>').join('') +
+    '</table>';
+  out.innerHTML = html;
+  if (d.chart.type === 'bar' || d.chart.type === 'line') draw(d.chart);
+}
+function draw(chart) {
+  const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+  cv.width = cv.clientWidth * 2; cv.height = 560; ctx.scale(2, 2);
+  const W = cv.clientWidth, H = 280, pad = 44;
+  const max = Math.max(...chart.values) * 1.1 || 1;
+  const step = (W - pad * 2) / chart.values.length;
+  ctx.strokeStyle = '#999'; ctx.beginPath();
+  ctx.moveTo(pad, 10); ctx.lineTo(pad, H - pad); ctx.lineTo(W - pad, H - pad); ctx.stroke();
+  ctx.fillStyle = '#2563eb'; ctx.strokeStyle = '#2563eb'; ctx.font = '11px system-ui';
+  const pts = chart.values.map((v, i) => [pad + step * (i + .5), H - pad - (H - pad - 20) * v / max]);
+  if (chart.type === 'bar') {
+    pts.forEach(([x, y]) => ctx.fillRect(x - step * .3, y, step * .6, H - pad - y));
+  } else {
+    ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+    pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); });
+  }
+  ctx.fillStyle = '#333'; ctx.textAlign = 'center';
+  chart.labels.forEach((l, i) => {
+    const x = pad + step * (i + .5);
+    ctx.save(); ctx.translate(x, H - pad + 6); ctx.rotate(-.5);
+    ctx.textAlign = 'right'; ctx.fillText(String(l).slice(0, 18), 0, 0); ctx.restore();
+  });
+}
+</script>
+</body>
+</html>
