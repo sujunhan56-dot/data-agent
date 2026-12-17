@@ -48,10 +48,13 @@ class SqlRejected(ValueError):
 
 
 def _tokens(sql: str) -> list[str]:
+    """粗分词: 字符串/引用标识符整体成 token, 禁止词只按标识符判定,
+    因此字面量里的 'Delete' 之类过滤值不会误伤。"""
     return _TOKEN.findall(sql)
 
 
 def _strip_literal(tok: str) -> str:
+    """去掉双引号/反引号/方括号标识符的外壳, 便于与白名单比对。"""
     if tok[:1] in "\"`[":
         return tok[1:-1].replace('""', '"')
     return tok

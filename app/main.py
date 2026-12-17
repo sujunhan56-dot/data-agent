@@ -56,6 +56,7 @@ class QueryBody(BaseModel):
 
 @app.get("/")
 def index():
+    """托管单页前端 (原生 JS/canvas, 无构建步骤)。"""
     return FileResponse(ROOT / "static" / "index.html")
 
 
@@ -75,6 +76,7 @@ def _db_info() -> dict:
 
 @app.get("/health")
 def health():
+    """健康检查: 库未构建返回 503 并提示先跑 build_db。"""
     if not DB_PATH.exists():
         raise HTTPException(status_code=503,
                             detail="数据库未构建: 先运行 scripts/build_db.py")
@@ -88,16 +90,20 @@ def health():
 
 @app.get("/schema")
 def schema():
+    """返回白名单 schema (结构化 TABLES + 提示词文本)。"""
     return {"tables": TABLES, "text": schema_text()}
 
 
 @app.get("/examples")
 def examples():
+    """返回前端可点的示例问题列表。"""
     return {"examples": EXAMPLES}
 
 
 @app.post("/ask")
 def ask(body: AskBody):
+    """自然语言问数: nl2sql 生成 SQL 后过同一套校验只读执行,
+    响应附图表规格与文字结论; 解析/校验失败统一 422。"""
     try:
         sql, engine, intent = nl2sql(body.question)
         result = run_query(DB_PATH, sql)
@@ -110,6 +116,7 @@ def ask(body: AskBody):
 
 @app.post("/query")
 def query(body: QueryBody):
+    """直查 SQL: 与 /ask 共用 sql_guard, 不提供绕过校验的入口。"""
     try:
         result = run_query(DB_PATH, body.sql)
     except SqlRejected as exc:

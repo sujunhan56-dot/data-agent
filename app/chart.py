@@ -11,6 +11,13 @@ _MONTH = re.compile(r"^\d{4}-\d{2}$")
 
 
 def chart_spec(columns: list[str], rows: list[list]) -> dict:
+    """把结果集推断成前端图表规格。
+
+    只看形状不看列名语义: 1 行 1 列 -> kpi; 首列全部是 YYYY-MM 且
+    第二列全数值 -> line; 首列类别 + 第二列全数值 -> bar;
+    空结果、第二列含非数值/None 时退回 table, 不硬凑图表。
+    多于两列时只取前两列作图 (如占比查询的 share_pct 不进图)。
+    """
     if not rows or not columns:
         return {"type": "table", "labels": [], "values": []}
     if len(rows) == 1 and len(columns) == 1:

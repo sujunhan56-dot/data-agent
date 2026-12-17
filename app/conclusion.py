@@ -11,6 +11,7 @@ _MONEY_COLS = {"revenue", "avg_order_value", "avg_price", "return_amount",
 
 
 def _fmt(col: str, v) -> str:
+    """按列名决定格式: 金额列加 £ 与千分位, 计数列只加千分位。"""
     if v is None:
         return "无数据"
     if isinstance(v, float):
@@ -23,6 +24,12 @@ def _fmt(col: str, v) -> str:
 
 
 def conclude(columns: list[str], rows: list[list], intent: dict | None = None) -> str:
+    """生成一句话结论, 只陈述结果里能直接读出的事实。
+
+    分支: 空结果 / 单值 / 单行多列逐列陈述 / 月份序列的峰谷与首尾
+    变化 / 类别排名的首位及其在返回行中的占比 (有 share_pct 列时
+    再补全量占比)。intent 提供指标中文名, 缺失时退回列名。
+    """
     if not rows:
         return "查询无结果: 当前过滤条件下没有数据。"
     metric = (intent or {}).get("metric") or (columns[-1] if columns else "结果")

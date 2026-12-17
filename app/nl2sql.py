@@ -26,6 +26,7 @@ class NlParseError(ValueError):
 # ---------------- LLM 路径 ----------------
 
 def llm_available() -> bool:
+    """是否配置了 LLM key; 未配置时全程走规则路径, 不发外部请求。"""
     return bool(os.environ.get("LLM_API_KEY"))
 
 
@@ -40,6 +41,7 @@ def extract_sql(text: str) -> str:
 
 
 def llm_nl2sql(question: str) -> str:
+    """调 OpenAI 兼容接口生成 SQL; 返回值仍须过 sql_guard 校验。"""
     import httpx
 
     base = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -116,10 +118,12 @@ UNSUPPORTED = ("预测", "为什么", "原因", "未来", "下个月会", "建�
 
 
 def _years(q: str) -> list[str]:
+    """抽问题里的年份; 优先「2011年」写法, 否则退回裸四位年份。"""
     return re.findall(r"(20\d{2})\s*年", q) or re.findall(r"\b(20\d{2})\b", q)
 
 
 def _time_filter(q: str) -> str | None:
+    """时间过滤条件: 年月 > 上/下半年 > 多年 IN > 单年, 都没有返回 None。"""
     m = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月", q) or \
         re.search(r"(20\d{2})-(\d{1,2})\b", q)
     if m:
@@ -140,6 +144,8 @@ def _time_filter(q: str) -> str | None:
 
 
 def _filters(q: str, is_return: bool) -> list[str]:
+    """拼 WHERE 条件列表: 口径 (有效销售/退货) + 时间 + 国家/海外 +
+    客户 ID + 引号商品关键词 (LIKE 特殊字符转义防通配扩大)。"""
     where = [RETURNS if is_return else VALID_SALES]
     tf = _time_filter(q)
     if tf:
@@ -166,10 +172,12 @@ def _filters(q: str, is_return: bool) -> list[str]:
 
 
 def _metric(q: str, ql: str):
+    """按 METRICS 顺序 (即优先级) 匹配指标, 如退货金额先于销售额。"""
     return next((m for m in METRICS if any(k in ql for k in m[0])), None)
 
 
 def _dimension(q: str, ql: str, metric_alias: str):
+    """匹配分组维度; 「客户数」里的客户是指标不是维度, 需排除。"""
     dim = next((d for d in DIMENSIONS
                 if any(k in ql for k in d[0])
                 and not (d[2] == "customer_id" and metric_alias == "customers")),
@@ -184,6 +192,7 @@ def _dimension(q: str, ql: str, metric_alias: str):
 
 
 def _limit(q: str, ql: str, dim) -> int:
+    """Top N 解析: 显式数字封顶 100; 时间维度不截断; 「最高」类默认 1。"""
     m = re.search(r"(?:top|前)\s*(\d{1,3})", ql) or \
         re.search(r"(\d{1,3})\s*个", q)
     if m:
@@ -197,6 +206,9 @@ def _limit(q: str, ql: str, dim) -> int:
 
 
 def rule_nl2sql(question: str) -> tuple[str, dict]:
+    """规则意图解析: 问题 -> (SQL, intent)。支持句式见模块 docstring;
+    复购/同比/环比是固定形态单独成型, 其余走指标 x 维度通用拼装。
+    解析不了抛 NlParseError, 由上层转 422, 不猜测。"""
     q = question.strip()
     ql = q.lower()
     if any(k in q for k in UNSUPPORTED):

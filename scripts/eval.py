@@ -73,6 +73,7 @@ CASES = [
 
 
 def _close(a, b) -> bool:
+    """数值容差比较: 绝对 0.02 或相对 1e-4 内视为一致 (浮点聚合误差)。"""
     if a is None or b is None:
         return a is b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -81,6 +82,7 @@ def _close(a, b) -> bool:
 
 
 def _check(rows: list[list], ref: list[list], mode: str) -> bool:
+    """按校验方式比对实际行与参考 SQL 的行, 方式说明见模块 docstring。"""
     if mode == "scalar":
         return bool(rows) and _close(rows[0][0], ref[0][0])
     if mode == "first":
@@ -104,6 +106,8 @@ def _check(rows: list[list], ref: list[list], mode: str) -> bool:
 
 
 def main() -> int:
+    """逐题跑规则路径并与参考 SQL 比对, 写 eval/results.json;
+    全部正确返回 0, 否则 1 (可作 CI 门禁)。"""
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     results, executed, correct = [], 0, 0
     for question, category, ref_sql, mode in CASES:

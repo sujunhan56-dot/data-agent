@@ -51,6 +51,7 @@ CREATE INDEX idx_valid_customer ON transactions(customer_id, revenue) WHERE quan
 
 
 def download() -> None:
+    """下载原始 zip 到 data/raw/; 已存在且大小正常则跳过 (可重跑)。"""
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     if ZIP_PATH.exists() and ZIP_PATH.stat().st_size > 1_000_000:
         print(f"raw zip already present: {ZIP_PATH} ({ZIP_PATH.stat().st_size} bytes)")
@@ -61,6 +62,7 @@ def download() -> None:
 
 
 def sha256(path: Path) -> str:
+    """流式计算文件 SHA-256, 写入 stats.json 供核对原始数据版本。"""
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -108,6 +110,10 @@ def rows_from_xlsx(zip_path: Path):
 
 
 def build() -> dict:
+    """全量重建 retail.db 并写 data/stats.json; 返回统计字典。
+
+    注意会先删旧库再重建, 不要在服务运行中对同一文件执行。
+    """
     download()
     if DB_PATH.exists():
         DB_PATH.unlink()

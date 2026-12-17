@@ -4,26 +4,47 @@
 返回表格、图表数据与文字结论。
 FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 
+## 指标一览
+
+| 指标 | 数值 |
+|---|---|
+| 数据规模 | 1,067,371 行交易明细 / 53,628 个订单 / 5,942 个客户 / 43 个国家或地区, 2009-12-01 至 2011-12-09 |
+| 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
+| 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
+| 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
+| 测试 | 36 个 pytest 用例全部通过, 含 17 个恶意/非法 SQL 拒绝用例 |
+| 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
+
 ## 数据
 
 UCI Machine Learning Repository **Online Retail II** (dataset 502, CC BY 4.0):
 英国在线零售商真实交易流水, 2009-12-01 至 2011-12-09。
 
-- 1,067,371 行交易明细, 53,628 个订单, 5,942 个客户, 43 个国家/地区
-- 有效销售口径 (`quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%'`)
-  总销售额 £20,972,594.57
 - 唯一派生列 `revenue = quantity * price`, 其余为源数据原值
-- 原始文件: `online_retail_ii.zip` (45.6 MB, SHA-256 见 `data/stats.json`),
-- 取消单 19,494 行、客户 ID 缺失 243,007 行, 按有效销售口径过滤后
+- 原始文件: `online_retail_ii.zip` (45.6 MB, SHA-256 见建库生成的
+  `data/stats.json`)
+- 取消单 19,494 行、客户 ID 缺失 243,007 行; 有效销售口径
+  (`quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%'`) 过滤后
   1,041,670 行参与经营指标计算
-- 构建: `python scripts/build_db.py` (下载原始 zip 并建库, 含覆盖索引;
-  原始数据与数据库不入库, 见 `.gitignore`)
+- 原始数据、`data/stats.json` 与 `data/retail.db` 均不入库
+  (`.gitignore` 已排除), 克隆后需先建库
 
 ## 架构
 
-```
-问题 ──► nl2sql ──► sql_guard ──► SQLite (mode=ro) ──► chart + conclusion ──► 前端
-         LLM/规则     三层校验        只读+超时熔断        图表规格/文字结论
+```mermaid
+flowchart LR
+    U["浏览器单页前端<br/>static/index.html"] -->|"POST /ask 自然语言"| API["FastAPI<br/>app/main.py"]
+    U -->|"POST /query 直查 SQL"| GUARD
+    API --> NL{"nl2sql<br/>app/nl2sql.py"}
+    NL -->|"配置 LLM_API_KEY 时"| LLM["LLM 路径<br/>OpenAI 兼容接口"]
+    NL -->|"默认 / LLM 失败回退"| RULE["规则意图解析<br/>指标 × 维度 × 过滤 × 形态"]
+    LLM --> GUARD["sql_guard 三层校验<br/>词法 / 白名单 / LIMIT 封顶"]
+    RULE --> GUARD
+    GUARD --> DB[("SQLite retail.db<br/>mode=ro + authorizer<br/>10 秒超时熔断")]
+    DB --> OUT["chart 图表规格<br/>conclusion 文字结论"]
+    OUT --> U
+    SCHEMA["schema.py 白名单<br/>唯一事实来源"] -.-> NL
+    SCHEMA -.-> GUARD
 ```
 
 | 模块 | 职责 |
@@ -38,9 +59,9 @@ UCI Machine Learning Repository **Online Retail II** (dataset 502, CC BY 4.0):
 
 ### NL2SQL 两条路径
 
-1. **LLM 路径**: 设置 `LLM_API_KEY` 后启用 (`LLM_BASE_URL` / `LLM_MODEL`
-   可选), 提示词只提供白名单 schema 与口径, 要求输出单条 SELECT;
-   调用失败自动回退规则路径并在响应 `engine` 字段标注。
+1. **LLM 路径**: 设置环境变量 `LLM_API_KEY` 后启用 (`LLM_BASE_URL` /
+   `LLM_MODEL` 可选), 提示词只提供白名单 schema 与口径, 要求输出单条
+   SELECT; 调用失败自动回退规则路径并在响应 `engine` 字段标注。
 2. **规则路径** (无 key 时默认, 不调用任何外部服务): 指标 (销售额/
    订单数/客户数/销量/客单价/平均单价/退货金额/退货订单数) × 维度
    (月/季/年/星期/国家/商品/客户) × 过滤 (年/年月/半年/国家/海外/
@@ -51,6 +72,8 @@ UCI Machine Learning Repository **Online Retail II** (dataset 502, CC BY 4.0):
 
 1. **词法层**: 只允许单条 `SELECT` / `WITH...SELECT`; 禁多语句、注释、
    写关键字 (`INSERT/UPDATE/DELETE/DROP/PRAGMA/ATTACH` 等)。
+   禁止词只按标识符判定, 字符串字面量里的同名词 (如过滤值 `'Delete'`)
+   不误伤。
 2. **白名单层**: 表名只能是 `transactions` 或本查询定义的 CTE;
    每个标识符必须是白名单字段、AS 别名、关键字或白名单函数
    (聚合/`strftime`/`round`/`lag` 等), 未知字段直接拒绝;
@@ -73,34 +96,84 @@ UCI Machine Learning Repository **Online Retail II** (dataset 502, CC BY 4.0):
 `columns`、`rows`、`elapsed_ms`、`chart` 规格 (`kpi`/`line`/`bar`/`table`)
 与 `conclusion` 文字结论。
 
-## 运行
+## 快速开始
 
 ```bash
+# 1. 建虚拟环境并装依赖
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/build_db.py        # 首次建库 (已有 data/retail.db 可跳过)
-.venv/bin/uvicorn app.main:app --port 8000  # 打开 http://localhost:8000
-.venv/bin/python -m pytest tests/ -q        # 30 个测试
-.venv/bin/python scripts/eval.py            # 37 题评测, 明细写 eval/results.json
+
+# 2. 建库: 下载原始 zip (45.6 MB) 并生成 data/retail.db (约 384 MB)
+#    已有 data/retail.db 可跳过; 该文件不入库, 克隆后必须执行这一步
+.venv/bin/python scripts/build_db.py
+
+# 3. 启动服务, 打开 http://localhost:8000
+.venv/bin/uvicorn app.main:app --port 8000
+
+# 4. 跑测试 (36 个)
+.venv/bin/python -m pytest tests/ -q
+
+# 5. 跑 37 题评测, 明细写 eval/results.json
+.venv/bin/python scripts/eval.py
 ```
 
-可选 LLM: `LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini`
+可选 LLM 路径: 启动前设置环境变量 `LLM_API_KEY` (及可选的
+`LLM_BASE_URL`、`LLM_MODEL`); 不设置则全程走规则路径, 不发外部请求。
 
 Docker: `docker build -t data-agent . && docker run -p 8000:8000 -v $PWD/data:/app/data data-agent`
 (本机无 Docker, 构建未实测; 数据目录需挂载或先建库。)
 
+## 运行示例
+
+以下为 2026-12-17 本机以 uvicorn 启动后实际调用 `/ask` 的响应摘录
+(规则路径, 未配置 LLM; 省略了 `chart.labels`/`chart.values` 与
+`elapsed_ms`, 其余字段与数值均为真实返回, 未做改动):
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"2011年每月销售额趋势"}'
+```
+
+```json
+{
+  "question": "2011年每月销售额趋势",
+  "engine": "rule",
+  "intent": {"metric": "销售额", "dimension": "月份", "limit": 100},
+  "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' GROUP BY month ORDER BY month ASC LIMIT 100",
+  "columns": ["month", "revenue"],
+  "rows": [
+    ["2011-01", 691364.56], ["2011-02", 523631.89],
+    ["2011-03", 717639.36], ["2011-04", 537808.62],
+    ["2011-05", 770536.02], ["2011-06", 761739.9],
+    ["2011-07", 719221.19], ["2011-08", 759138.38],
+    ["2011-09", 1058590.17], ["2011-10", 1154979.3],
+    ["2011-11", 1509496.33], ["2011-12", 638810.68]
+  ],
+  "row_count": 12,
+  "chart": {"type": "line", "x": "month", "y": "revenue"},
+  "conclusion": "共 12 个月, 销售额峰值在 2011-11(£1,509,496.33), 谷值在 2011-02(£523,631.89); 从 2011-01 到 2011-12 下降 7.6%。"
+}
+```
+
+注: 2011-12 只有 12-01 至 12-09 的数据, 当月数值不可与整月直接比,
+结论里的首尾变化也受此影响。
+
 ## 验证结果 (实测)
 
-- 测试 30/30 通过, 含 16 类恶意 SQL 拒绝用例 (删改/多语句/系统表/
-  `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等)。
+- 测试 36/36 通过, 含 17 个恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+  `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
+  500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
+  (`tests/test_edges.py`)。
 - 评测集 37 题 (`scripts/eval.py`): 每题带手写参考 SQL 独立计算期望值,
   按标量/首行/整表/单元格逐项比对。执行成功 35/37, 结果正确 37/37;
   未执行的 2 题是预测/归因类问题, 按设计明确拒绝并计入正确。
   评测题覆盖的是规则路径已支持的句式, 不是留出集, 分数只说明
   已支持句式的结果正确性, 不代表任意自然语言问句的通过率。
 - 示例: 「2011年每月销售额趋势」返回 12 个月数据 (2011-11 最高
-  £1,509,496.33), 图表类型推断为 line; 「销售额最高的5个国家」
-  首位 United Kingdom。
-- 全表聚合走覆盖索引, 单查询约 0.2–0.9 秒 (本机实测)。
+  £1,509,496.33), 图表类型推断为 line (见上「运行示例」);
+  「销售额最高的5个国家」首位 United Kingdom。
+- 查询耗时见「指标一览」; 国家/商品/客户维度有部分覆盖索引,
+  按月分组走 `strftime` 表达式, 需扫描有效销售行, 相对较慢。
 
 ## 局限
 

@@ -25,11 +25,13 @@ ALLOWED_FUNCTIONS = {
     "lag", "lead", "row_number", "rank",
 }
 
+# 结果行数封顶与单查询超时熔断, sql_guard 的校验/执行两层共用。
 MAX_ROWS = 500
 QUERY_TIMEOUT_MS = 10000
 
 
 def schema_text() -> str:
+    """把白名单渲染成给 LLM 的提示词片段, 与校验共用同一份 TABLES。"""
     lines = []
     for table, cols in TABLES.items():
         lines.append(f"表 {table}:")
