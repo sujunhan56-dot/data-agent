@@ -12,7 +12,7 @@ FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 | 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
 | 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
 | 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
-| 测试 | 36 个 pytest 用例全部通过, 含 17 个恶意/非法 SQL 拒绝用例 |
+| 测试 | 48 个 pytest 用例全部通过, 含 17 个恶意/非法 SQL 拒绝用例 |
 | 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
 
 ## 数据
@@ -77,7 +77,9 @@ flowchart LR
 2. **白名单层**: 表名只能是 `transactions` 或本查询定义的 CTE;
    每个标识符必须是白名单字段、AS 别名、关键字或白名单函数
    (聚合/`strftime`/`round`/`lag` 等), 未知字段直接拒绝;
-   `UNION/EXCEPT/INTERSECT` 禁用; `LIMIT` 自动补齐并封顶 500。
+   `UNION/EXCEPT/INTERSECT` 禁用; `LIMIT` 按 token 位置自动补齐并封顶 500
+   (含 `LIMIT -1` 无上限、`LIMIT offset, count` 逗号式等 SQLite 等价写法,
+   表达式/小数 LIMIT 拒绝; 字面量里的 `limit`/注释标记不误伤)。
 3. **执行层**: SQLite 以 `mode=ro` 打开; authorizer 只放行
    SELECT/READ/FUNCTION; progress handler 10 秒超时熔断; 结果封顶 500 行。
 
@@ -109,7 +111,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 # 3. 启动服务, 打开 http://localhost:8000
 .venv/bin/uvicorn app.main:app --port 8000
 
-# 4. 跑测试 (36 个)
+# 4. 跑测试 (48 个)
 .venv/bin/python -m pytest tests/ -q
 
 # 5. 跑 37 题评测, 明细写 eval/results.json
@@ -160,10 +162,10 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 验证结果 (实测)
 
-- 测试 36/36 通过, 含 17 个恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+- 测试 48/48 通过, 含 17 个恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
   `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
   500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
-  (`tests/test_edges.py`)。
+  (`tests/test_edges.py`), 以及 LIMIT 等价写法封顶回归 (`tests/test_limit_guard.py`)。
 - 评测集 37 题 (`scripts/eval.py`): 每题带手写参考 SQL 独立计算期望值,
   按标量/首行/整表/单元格逐项比对。执行成功 35/37, 结果正确 37/37;
   未执行的 2 题是预测/归因类问题, 按设计明确拒绝并计入正确。
