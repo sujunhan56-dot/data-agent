@@ -30,7 +30,7 @@ DELETE /rag/docs/{id} /sessions/{id}
   注：高负载下曾有6题10s超时 interrupted，复跑恢复；月度分组扫描较慢是已知瓶颈。
 - RAG 8题：Recall@3 8/8，MRR 0.938，scripts/eval_insightflow.py
 - API延迟样本：429/191/667ms，中位429ms（本机共享CPU，样本小）
-- pytest 102 passed
+- pytest 113 passed（2026-12-18 审计修复后）
 
 ## 已知问题/技术债
 - 前端为原生JS单页而非React+TS（无构建、部署简单，功能完整；规模化再迁移）

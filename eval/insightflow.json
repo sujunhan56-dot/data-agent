@@ -3,10 +3,10 @@
   "rag_recall_at_3": "8/8",
   "rag_mrr": 0.938,
   "api_latency_ms": [
-    429,
-    191,
-    667
+    366,
+    160,
+    718
   ],
-  "api_latency_median_ms": 429,
+  "api_latency_median_ms": 366,
   "note": "NL2SQL 37题见 scripts/eval.py 与 eval/results.json；RAG期望doc_id以实际内置文档为准，不匹配如实计0"
 }

@@ -18,10 +18,13 @@ TABLES: dict[str, dict[str, str]] = {
 # 有效销售口径: 排除取消单、退货与零价行。所有经营指标默认带此过滤。
 VALID_SALES = "quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%'"
 
+# 注意: 不放行 group_concat / printf —— 前者可把整表拼成单个巨型单元格
+# 绕过行数封顶批量导出, 后者 printf('%100000000c') 可任意分配内存。
+# 2026-12-18 安全审计实测两者均可绕过 MAX_ROWS, 故移除 (见 SECURITY_AUDIT.md)。
 ALLOWED_FUNCTIONS = {
     "count", "sum", "avg", "min", "max", "round", "abs", "coalesce",
     "strftime", "substr", "length", "upper", "lower", "cast", "total",
-    "group_concat", "date", "julianday", "printf", "typeof", "nullif",
+    "date", "julianday", "typeof", "nullif",
     "lag", "lead", "row_number", "rank",
 }
 

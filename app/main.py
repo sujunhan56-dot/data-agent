@@ -16,9 +16,9 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .chart import chart_spec
 from .conclusion import conclude
@@ -28,10 +28,24 @@ from .sql_guard import SqlRejected, run_query
 from .agents import InsightFlow, clear_session
 from .quality import data_dictionary, quality_report
 try:
-    from .rag import KnowledgeBase
+    from .rag import BUILTIN_DOCUMENTS, KnowledgeBase
     _kb = KnowledgeBase()
+    _BUILTIN_IDS = {d["id"] for d in BUILTIN_DOCUMENTS}
 except Exception:
     _kb = None
+    _BUILTIN_IDS = set()
+
+
+def _require_api_key(x_api_key: str | None) -> None:
+    """可选 API Key 鉴权 (2026-12-18 安全审计新增)。
+
+    设置环境变量 INSIGHTFLOW_API_KEY 后, 写接口与直查 SQL 必须带
+    X-API-Key 头; 未设置时保持本地演示的开放模式 (部署到公网前
+    必须设置, 或置于反向代理鉴权之后)。每次调用读环境, 便于测试
+    与运行时轮换。"""
+    expected = os.environ.get("INSIGHTFLOW_API_KEY")
+    if expected and x_api_key != expected:
+        raise HTTPException(status_code=401, detail="缺少或错误的 X-API-Key")
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DATA_AGENT_DB", ROOT / "data" / "retail.db"))
@@ -54,23 +68,23 @@ EXAMPLES = [
 
 
 class AskBody(BaseModel):
-    question: str
-    session_id: str | None = None
+    question: str = Field(max_length=500)
+    session_id: str | None = Field(default=None, max_length=64)
 
 
 class RagBody(BaseModel):
-    query: str
-    k: int = 3
+    query: str = Field(max_length=500)
+    k: int = Field(default=3, ge=1, le=10)
 
 
 class DocBody(BaseModel):
-    id: str
-    title: str
-    text: str
+    id: str = Field(max_length=100)
+    title: str = Field(max_length=200)
+    text: str = Field(max_length=50_000)
 
 
 class QueryBody(BaseModel):
-    sql: str
+    sql: str = Field(max_length=10_000)
 
 
 @app.get("/")
@@ -130,8 +144,9 @@ def ask(body: AskBody):
 
 
 @app.post("/query")
-def query(body: QueryBody):
+def query(body: QueryBody, x_api_key: str | None = Header(default=None)):
     """直查 SQL: 与 /ask 共用 sql_guard, 不提供绕过校验的入口。"""
+    _require_api_key(x_api_key)
     try:
         result = run_query(DB_PATH, body.sql)
     except SqlRejected as exc:
@@ -165,17 +180,30 @@ def rag_stats():
 
 
 @app.post("/rag/docs")
-def rag_add(body: DocBody):
+def rag_add(body: DocBody, x_api_key: str | None = Header(default=None)):
+    _require_api_key(x_api_key)
     if _kb is None:
         raise HTTPException(status_code=503, detail="RAG 未就绪")
-    return {"chunks": _kb.add_document(body.id, body.title, body.text)}
+    if body.id in _BUILTIN_IDS:
+        raise HTTPException(status_code=403, detail="内置口径文档不可覆盖")
+    if body.id not in _kb and len(_kb) >= 500:
+        raise HTTPException(status_code=413, detail="知识库文档数已达上限 500")
+    try:
+        return {"chunks": _kb.add_document(body.id, body.title, body.text)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.delete("/rag/docs/{doc_id}")
-def rag_delete(doc_id: str):
+def rag_delete(doc_id: str, x_api_key: str | None = Header(default=None)):
+    _require_api_key(x_api_key)
+    if doc_id in _BUILTIN_IDS:
+        raise HTTPException(status_code=403, detail="内置口径文档不可删除")
     return {"deleted": _kb.delete_document(doc_id) if _kb else False}
 
 
 @app.delete("/sessions/{session_id}")
-def session_delete(session_id: str):
+def session_delete(session_id: str,
+                   x_api_key: str | None = Header(default=None)):
+    _require_api_key(x_api_key)
     return {"deleted": clear_session(session_id)}

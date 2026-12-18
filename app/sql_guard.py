@@ -47,6 +47,13 @@ class SqlRejected(ValueError):
     pass
 
 
+# 资源上限 (2026-12-18 安全审计新增): 行数封顶之外再封 SQL 长度、
+# 单单元格与结果总体积, 防巨型字符串拼接/批量导出绕过 MAX_ROWS。
+MAX_SQL_CHARS = 10_000
+MAX_CELL_CHARS = 10_000
+MAX_RESULT_BYTES = 2_000_000
+
+
 def _tokens(sql: str) -> list[str]:
     """粗分词: 字符串/引用标识符整体成 token, 禁止词只按标识符判定,
     因此字面量里的 'Delete' 之类过滤值不会误伤。"""
@@ -144,6 +151,8 @@ def validate_sql(sql: str) -> str:
     """校验并返回可执行 SQL (自动补/封顶 LIMIT)。不通过抛 SqlRejected。"""
     if not sql or not sql.strip():
         raise SqlRejected("SQL 为空")
+    if len(sql) > MAX_SQL_CHARS:
+        raise SqlRejected(f"SQL 过长 (上限 {MAX_SQL_CHARS} 字符)")
     sql = sql.strip()
     # 注释只在字面量外判定: 过滤值 'a--b' 不是注释, 不误伤
     masked = list(sql)
@@ -262,6 +271,12 @@ def run_query(db_path: str | Path, sql: str) -> dict:
             }
             return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
         con.set_authorizer(authorizer)
+        # 引擎级字符串长度上限 (SQLITE_LIMIT_LENGTH=0): 超限表达式返回
+        # NULL 而非分配巨型内存, 是词法/函数白名单之外的纵深防御。
+        try:
+            con.setlimit(0, 1_000_000)
+        except Exception:
+            pass
         deadline = time.monotonic() + QUERY_TIMEOUT_MS / 1000
         con.set_progress_handler(
             lambda: 1 if time.monotonic() > deadline else 0, 10000)
@@ -269,6 +284,18 @@ def run_query(db_path: str | Path, sql: str) -> dict:
         cur = con.execute(safe_sql)
         columns = [d[0] for d in cur.description or []]
         rows = [list(r) for r in cur.fetchmany(MAX_ROWS)]
+        # 结果体积封顶: 单单元格与总体积超限直接拒绝, 不把巨型结果
+        # 序列化进 HTTP 响应 (行数封顶挡不住单行巨型字符串)。
+        total_bytes = 0
+        for row in rows:
+            for v in row:
+                if isinstance(v, (str, bytes)):
+                    if len(v) > MAX_CELL_CHARS:
+                        raise SqlRejected(
+                            f"结果单元格过大 (上限 {MAX_CELL_CHARS} 字符)")
+                    total_bytes += len(v)
+        if total_bytes > MAX_RESULT_BYTES:
+            raise SqlRejected(f"结果体积过大 (上限 {MAX_RESULT_BYTES} 字节)")
         elapsed = round((time.monotonic() - start) * 1000, 1)
     except sqlite3.Error as exc:
         raise SqlRejected(f"执行被拒/失败: {exc}") from exc

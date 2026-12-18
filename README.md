@@ -1,6 +1,6 @@
 # InsightFlow — 企业级智能数据分析与决策支持平台
 
-> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 102 passed；NL2SQL 37题正确37/37；RAG Recall@3 8/8、MRR 0.938。
+> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 113 passed；NL2SQL 37题正确37/37；RAG Recall@3 8/8、MRR 0.938。
 
 ## 原项目说明
 
@@ -16,7 +16,7 @@ FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 | 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
 | 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
 | 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
-| 测试 | 48 个 pytest 用例全部通过, 含 17 个恶意/非法 SQL 拒绝用例 |
+| 测试 | 113 个 pytest 用例全部通过 (2026-12-18 审计后实测), 含恶意/非法 SQL 拒绝与资源绕过回归用例 |
 | 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
 
 ## 数据
@@ -115,7 +115,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 # 3. 启动服务, 打开 http://localhost:8000
 .venv/bin/uvicorn app.main:app --port 8000
 
-# 4. 跑测试 (48 个)
+# 4. 跑测试 (113 个)
 .venv/bin/python -m pytest tests/ -q
 
 # 5. 跑 37 题评测, 明细写 eval/results.json
@@ -166,7 +166,7 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 验证结果 (实测)
 
-- 测试 48/48 通过, 含 17 个恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+- 测试 113/113 通过 (2026-12-18 全面审计后实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
   `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
   500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
   (`tests/test_edges.py`), 以及 LIMIT 等价写法封顶回归 (`tests/test_limit_guard.py`)。
