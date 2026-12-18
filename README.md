@@ -1,4 +1,8 @@
-# 经营数据 Agent
+# InsightFlow — 企业级智能数据分析与决策支持平台
+
+> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 102 passed；NL2SQL 37题正确37/37；RAG Recall@3 8/8、MRR 0.938。
+
+## 原项目说明
 
 自然语言问数 → 生成受限 SQL → 安全校验 → SQLite 只读查询 →
 返回表格、图表数据与文字结论。
