@@ -5,19 +5,37 @@
   GET  /health      健康检查 + 数据概览
   GET  /schema      白名单 schema
   GET  /examples    示例问题
-  POST /ask         {question} 自然语言问数
+  POST /ask         {question, session_id?} 自然语言问数 (多智能体编排)
   POST /query       {sql}      直查 SQL (过同一套安全校验)
+  GET  /dictionary  数据字典
+  GET  /quality     数据质量报告
+  POST /rag/search  {query, k?} 业务口径检索
+  GET  /rag/stats   知识库统计
+  POST /rag/docs    {id, title, text} 新增/更新口径文档
+  DELETE /rag/docs/{doc_id}    删除口径文档
+  DELETE /sessions/{session_id} 清除会话记忆
+  POST /datasets    {name, csv_text} 上传 CSV 数据集 (内存, 上限见 app/datasets.py)
+  GET  /datasets    数据集列表; GET/DELETE /datasets/{id} 详情/删除
+  POST /datasets/{id}/aggregate {group_by, metric?, agg, limit?} 分组聚合
+  POST /report/export {question, format: md|html|csv} 报告下载
+  (设置 INSIGHTFLOW_API_KEY 后, /query 与写/删接口需 X-API-Key 头)
+  限流: /ask /query /rag/search 每 IP 默认 300 次/分钟 (env
+  INSIGHTFLOW_RATE_LIMIT_PER_MINUTE, 0=禁用), 超限 429;
+  重查询并发默认 4 (env INSIGHTFLOW_MAX_CONCURRENT_QUERIES),
+  等待 5 秒仍满返回 503。/ask 响应附 RAG 口径 citations。
 启动: .venv/bin/uvicorn app.main:app --port 8000
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from .chart import chart_spec
@@ -27,6 +45,9 @@ from .schema import TABLES, schema_text
 from .sql_guard import SqlRejected, run_query
 from .agents import InsightFlow, clear_session
 from .quality import data_dictionary, quality_report
+from .ratelimit import RateLimiter
+from .datasets import DatasetError, DatasetStore
+from .report import render_csv, render_html, render_markdown
 try:
     from .rag import BUILTIN_DOCUMENTS, KnowledgeBase
     _kb = KnowledgeBase()
@@ -51,6 +72,46 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DATA_AGENT_DB", ROOT / "data" / "retail.db"))
 
 app = FastAPI(title="InsightFlow 企业级智能数据分析平台", version="2.0.0")
+
+# ---- 限流与并发闸（进程内；多实例部署需网关层再做全局限流）----
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+app.state.rate_limiter = RateLimiter(
+    _env_int("INSIGHTFLOW_RATE_LIMIT_PER_MINUTE", 300), window_seconds=60.0)
+app.state.query_semaphore = threading.BoundedSemaphore(
+    max(1, _env_int("INSIGHTFLOW_MAX_CONCURRENT_QUERIES", 4)))
+app.state.query_wait_seconds = 5.0
+_RATE_LIMITED_PATHS = {"/ask", "/query", "/rag/search", "/datasets",
+                       "/report/export"}
+app.state.dataset_store = DatasetStore()
+
+@app.middleware("http")
+async def _rate_limit(request: Request, call_next):
+    if request.url.path in _RATE_LIMITED_PATHS:
+        client = request.client.host if request.client else "unknown"
+        ok, retry = request.app.state.rate_limiter.allow(client)
+        if not ok:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "请求过于频繁，请稍后重试"},
+                headers={"Retry-After": str(max(1, math.ceil(retry)))})
+    return await call_next(request)
+
+def _run_heavy(fn):
+    """重查询并发闸：信号量满时最多等 5 秒，仍满返回 503 而非无限排队。"""
+    sem = app.state.query_semaphore
+    if not sem.acquire(timeout=app.state.query_wait_seconds):
+        raise HTTPException(status_code=503,
+                            detail="查询并发已满，请稍后重试",
+                            headers={"Retry-After": "5"})
+    try:
+        return fn()
+    finally:
+        sem.release()
 
 EXAMPLES = [
     "2011年每月销售额趋势",
@@ -85,6 +146,24 @@ class DocBody(BaseModel):
 
 class QueryBody(BaseModel):
     sql: str = Field(max_length=10_000)
+
+
+class DatasetBody(BaseModel):
+    name: str = Field(max_length=200)
+    csv_text: str = Field(max_length=5_000_000)
+
+
+class AggregateBody(BaseModel):
+    group_by: str = Field(max_length=200)
+    metric: str | None = Field(default=None, max_length=200)
+    agg: str = Field(default="count", max_length=20)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class ReportBody(BaseModel):
+    question: str = Field(max_length=500)
+    session_id: str | None = Field(default=None, max_length=64)
+    format: str = Field(default="md", max_length=10)
 
 
 @app.get("/")
@@ -138,7 +217,10 @@ def ask(body: AskBody):
     """自然语言问数: nl2sql 生成 SQL 后过同一套校验只读执行,
     响应附图表规格与文字结论; 解析/校验失败统一 422。"""
     try:
-        return InsightFlow(DB_PATH).ask(body.question, body.session_id)
+        # 注入与 /rag/docs 同一知识库实例，用户新增口径对 /ask 立即生效
+        return _run_heavy(
+            lambda: InsightFlow(DB_PATH, kb=_kb).ask(body.question,
+                                                     body.session_id))
     except (NlParseError, SqlRejected) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -148,7 +230,7 @@ def query(body: QueryBody, x_api_key: str | None = Header(default=None)):
     """直查 SQL: 与 /ask 共用 sql_guard, 不提供绕过校验的入口。"""
     _require_api_key(x_api_key)
     try:
-        result = run_query(DB_PATH, body.sql)
+        result = _run_heavy(lambda: run_query(DB_PATH, body.sql))
     except SqlRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {**result, "chart": chart_spec(result["columns"], result["rows"]),
@@ -207,3 +289,70 @@ def session_delete(session_id: str,
                    x_api_key: str | None = Header(default=None)):
     _require_api_key(x_api_key)
     return {"deleted": clear_session(session_id)}
+
+
+# ---- CSV 数据集（内存存储，重启即失；上传/删除属写接口需 API Key）----
+@app.post("/datasets")
+def dataset_add(body: DatasetBody,
+                x_api_key: str | None = Header(default=None)):
+    _require_api_key(x_api_key)
+    try:
+        return app.state.dataset_store.add(body.name, body.csv_text)
+    except DatasetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/datasets")
+def dataset_list():
+    return {"datasets": app.state.dataset_store.list()}
+
+
+@app.get("/datasets/{dataset_id}")
+def dataset_get(dataset_id: str):
+    got = app.state.dataset_store.get(dataset_id)
+    if got is None:
+        raise HTTPException(status_code=404, detail="数据集不存在")
+    return got
+
+
+@app.delete("/datasets/{dataset_id}")
+def dataset_delete(dataset_id: str,
+                   x_api_key: str | None = Header(default=None)):
+    _require_api_key(x_api_key)
+    return {"deleted": app.state.dataset_store.delete(dataset_id)}
+
+
+@app.post("/datasets/{dataset_id}/aggregate")
+def dataset_aggregate(dataset_id: str, body: AggregateBody):
+    try:
+        return app.state.dataset_store.aggregate(
+            dataset_id, body.group_by, body.metric, body.agg, body.limit)
+    except DatasetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# ---- 报告导出：服务端重跑问数后渲染，避免信任客户端伪造结果 ----
+@app.post("/report/export")
+def report_export(body: ReportBody):
+    fmt = body.format.lower()
+    if fmt not in ("md", "html", "csv"):
+        raise HTTPException(status_code=422,
+                            detail="format 只支持 md/html/csv")
+    try:
+        result = _run_heavy(
+            lambda: InsightFlow(DB_PATH, kb=_kb).ask(body.question,
+                                                     body.session_id))
+    except (NlParseError, SqlRejected) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if fmt == "csv":
+        content, media, ext = (render_csv(result["columns"], result["rows"]),
+                               "text/csv; charset=utf-8", "csv")
+    elif fmt == "html":
+        content, media, ext = (render_html(result, body.question),
+                               "text/html; charset=utf-8", "html")
+    else:
+        content, media, ext = (render_markdown(result, body.question),
+                               "text/markdown; charset=utf-8", "md")
+    return Response(content=content, media_type=media, headers={
+        "Content-Disposition":
+            f'attachment; filename="insightflow-report.{ext}"'})

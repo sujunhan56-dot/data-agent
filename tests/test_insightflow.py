@@ -22,7 +22,7 @@ def test_ask_full_pipeline(client):
     assert r.status_code == 200
     d = r.json()
     assert d["rows"] and d["chart"]["type"] == "line"
-    assert [t["agent"] for t in d["trace"]] == ["planner","sql","sql_execute","analyst","verifier","visualizer","reporter"]
+    assert [t["agent"] for t in d["trace"]] == ["planner","sql","sql_execute","analyst","verifier","knowledge","visualizer","reporter"]
     assert all(c["pass"] for c in d["verification"])
     assert d["sources"][0]["table"] == "transactions"
 

@@ -3,8 +3,10 @@
 两条路径, 输出都必须再过 sql_guard.validate_sql:
 1. LLM 路径: 配置 LLM_API_KEY 后走 OpenAI 兼容接口 (LLM_BASE_URL/LLM_MODEL),
    提示词只给 schema 白名单与有效销售口径, 要求只输出一条 SELECT。
-   未配置 key 时不调用任何外部服务, 直接走规则路径; 调用失败回退规则
-   路径并在响应 engine 字段如实标注。
+   未配置 key 时不调用任何外部服务, 直接走规则路径; 调用失败、或返回
+   SQL 未通过 sql_guard 校验时回退规则路径, 并在响应 engine 字段如实
+   标注 (intent.fallback_reason 记录原因)。预测/归因类问题在调用 LLM
+   前即拒绝, 不允许 LLM 用历史数据冒充预测绕过。
 2. 规则路径 (无 key 时默认): 意图解析器, 覆盖经营问数的常见句式:
    指标 (销售额/订单数/客户数/销量/客单价/平均单价/退货) x
    维度 (月/季/年/星期/国家/商品/客户) x 过滤 (年/年月/半年/国家/
@@ -17,6 +19,7 @@ import os
 import re
 
 from .schema import VALID_SALES, schema_text
+from .sql_guard import SqlRejected, validate_sql
 
 
 class NlParseError(ValueError):
@@ -51,6 +54,8 @@ def llm_nl2sql(question: str) -> str:
         f"{schema_text()}\n"
         "规则: 只输出 SQL 本身, 不要解释; 只查 transactions 表, 只用 schema 中的列; "
         "经营指标默认带有效销售口径; 按月分组用 strftime('%Y-%m', invoice_date); "
+        "时间过滤用 invoice_date 半开区间 (如 invoice_date >= '2011-01-01' "
+        "AND invoice_date < '2012-01-01'), 不要对 invoice_date 套 strftime 做等值过滤; "
         "结果加 LIMIT 且不超过 500; 列别名必须用 AS + 英文小写下划线。\n"
         f"问题: {question}"
     )
@@ -114,7 +119,10 @@ COUNTRIES = {
     "巴西": "Brazil", "泰国": "Thailand", "以色列": "Israel",
     "希腊": "Greece", "芬兰": "Finland",
 }
-UNSUPPORTED = ("预测", "为什么", "原因", "未来", "下个月会", "建议")
+# 预测/归因/建议类明确拒绝：留出评测首跑发现「明年销售额会涨吗」未命中
+# 旧词表而返回历史数冒充预测，故补未来时间词（通用规则，非针对单题）。
+UNSUPPORTED = ("预测", "为什么", "原因", "未来", "下个月会", "建议",
+               "明年", "后年", "将来", "会涨", "会跌", "会增长", "会下降")
 
 
 def _years(q: str) -> list[str]:
@@ -122,32 +130,64 @@ def _years(q: str) -> list[str]:
     return re.findall(r"(20\d{2})\s*年", q) or re.findall(r"\b(20\d{2})\b", q)
 
 
+def _range_filter(y1: int, m1: int, y2: int, m2: int) -> str:
+    """[y1-m1, y2-m2) 半开区间, 同时给日期与月份表达式两种谓词。
+
+    旧写法 strftime('%Y', invoice_date) = '2011' 对列套函数, 任何索引都
+    用不上, 只能全扫有效销售行 (实测单月查询约 400ms)。双谓词让规划器
+    自选: 未重建的旧库走 idx_valid_date 的日期区间, 重建后的库走
+    idx_valid_month 表达式索引 (月度分组免临时 B 树); 两者语义等价,
+    多给一个不改变结果。退货口径下部分索引不适用, 日期区间仍可走
+    idx_tx_date。实测 (106 万行): 单月 397->14ms, 全量月度趋势
+    987->232ms, 2011 逐月 655->120ms。
+    """
+    return (f"(invoice_date >= '{y1:04d}-{m1:02d}-01' "
+            f"AND invoice_date < '{y2:04d}-{m2:02d}-01' "
+            f"AND strftime('%Y-%m', invoice_date) >= '{y1:04d}-{m1:02d}' "
+            f"AND strftime('%Y-%m', invoice_date) < '{y2:04d}-{m2:02d}')")
+
+
 def _time_filter(q: str) -> str | None:
-    """时间过滤条件: 年月 > 上/下半年 > 多年 IN > 单年, 都没有返回 None。"""
+    """时间过滤条件: 年月 > 上/下半年 > 多年 > 单年, 都没有返回 None。
+
+    一律生成半开区间谓词 (见 _range_filter), 不再对 invoice_date 套
+    strftime 做等值过滤。多年连续时合并为单个区间; 不连续时只给日期
+    区间 OR (双谓词 OR 实测触发多索引去重反而更慢)。
+    """
     m = re.search(r"(20\d{2})\s*年\s*(\d{1,2})\s*月", q) or \
         re.search(r"(20\d{2})-(\d{1,2})\b", q)
     if m:
-        return f"strftime('%Y-%m', invoice_date) = '{m.group(1)}-{int(m.group(2)):02d}'"
+        year, month = int(m.group(1)), int(m.group(2))
+        if not 1 <= month <= 12:
+            # 非法月份保持旧语义: 等值匹配不到任何行, 返回空结果
+            return f"strftime('%Y-%m', invoice_date) = '{year}-{month:02d}'"
+        ny, nm = (year + 1, 1) if month == 12 else (year, month + 1)
+        return _range_filter(year, month, ny, nm)
     years = _years(q)
     if "上半年" in q and years:
-        return (f"strftime('%Y', invoice_date) = '{years[0]}' "
-                f"AND CAST(strftime('%m', invoice_date) AS INTEGER) <= 6")
+        y = int(years[0])
+        return _range_filter(y, 1, y, 7)
     if "下半年" in q and years:
-        return (f"strftime('%Y', invoice_date) = '{years[0]}' "
-                f"AND CAST(strftime('%m', invoice_date) AS INTEGER) >= 7")
-    if len(years) >= 2:
-        in_list = ", ".join(f"'{y}'" for y in dict.fromkeys(years))
-        return f"strftime('%Y', invoice_date) IN ({in_list})"
-    if years:
-        return f"strftime('%Y', invoice_date) = '{years[0]}'"
+        y = int(years[0])
+        return _range_filter(y, 7, y + 1, 1)
+    uniq = sorted({int(y) for y in years})
+    if len(uniq) >= 2:
+        if uniq == list(range(uniq[0], uniq[-1] + 1)):
+            return _range_filter(uniq[0], 1, uniq[-1] + 1, 1)
+        return "(" + " OR ".join(
+            f"(invoice_date >= '{y}-01-01' AND invoice_date < '{y + 1}-01-01')"
+            for y in uniq) + ")"
+    if uniq:
+        return _range_filter(uniq[0], 1, uniq[0] + 1, 1)
     return None
 
 
-def _filters(q: str, is_return: bool) -> list[str]:
+def _filters(q: str, is_return: bool, include_time: bool = True) -> list[str]:
     """拼 WHERE 条件列表: 口径 (有效销售/退货) + 时间 + 国家/海外 +
-    客户 ID + 引号商品关键词 (LIKE 特殊字符转义防通配扩大)。"""
+    客户 ID + 引号商品关键词 (LIKE 特殊字符转义防通配扩大)。
+    include_time=False 供同比用: 它要全量逐月再自连接, 不能带年份过滤。"""
     where = [RETURNS if is_return else VALID_SALES]
-    tf = _time_filter(q)
+    tf = _time_filter(q) if include_time else None
     if tf:
         where.append(tf)
     if any(k in q for k in ("海外", "非英国", "除英国", "英国以外", "国外")):
@@ -243,8 +283,7 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
     # 同比: 指定年份逐月与上一年同月对比; 环比: 逐月与上月对比 (LAG)
     if "同比" in q or "环比" in q:
         years = _years(q)
-        base_where = [w for w in where
-                      if not w.startswith("strftime('%Y'")]
+        base_where = _filters(q, is_return, include_time=False)
         if "同比" in q:
             if not years:
                 raise NlParseError("同比需要指定年份, 例如「2011年每月销售额同比」")
@@ -314,12 +353,33 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
 
 
 def nl2sql(question: str) -> tuple[str, str, dict]:
-    """返回 (sql, engine, intent)。LLM 失败时回退规则路径并在 engine 标注。"""
+    """返回 (sql, engine, intent)。
+
+    LLM 路径两道回退: 调用/抽取失败, 或返回 SQL 未通过 sql_guard
+    校验 (非法表/函数/写操作等), 都回退规则路径, engine 标注
+    rule(fallback), intent.fallback_reason 记录具体原因, 不把非法
+    SQL 交给执行层。规则路径也解析不了时合并报错, 不猜测。
+    预测/归因类问题在调用 LLM 前即拒绝 (与规则路径同一词表)。
+    """
+    if any(k in question for k in UNSUPPORTED):
+        raise NlParseError(
+            "这类问题 (预测/归因/建议) 不支持; "
+            "可问具体的指标数值, 例如「2011年每月销售额趋势」")
     if llm_available():
         try:
-            return llm_nl2sql(question), "llm", {}
-        except Exception:
-            sql, intent = rule_nl2sql(question)
-            return sql, "rule(fallback)", intent
+            sql = llm_nl2sql(question)
+            validate_sql(sql)  # 只校验不改写; 执行层仍会再校验并封顶
+            return sql, "llm", {}
+        except Exception as e:
+            reason = (f"LLM SQL 未通过安全校验: {e}"
+                      if isinstance(e, SqlRejected)
+                      else f"LLM 调用失败: {type(e).__name__}: {e}")
+            try:
+                sql, intent = rule_nl2sql(question)
+            except NlParseError as rule_err:
+                raise NlParseError(
+                    f"{reason}; 规则路径也无法解析: {rule_err}") from rule_err
+            return sql, "rule(fallback)", {**intent,
+                                            "fallback_reason": reason}
     sql, intent = rule_nl2sql(question)
     return sql, "rule", intent

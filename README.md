@@ -1,6 +1,6 @@
 # InsightFlow — 企业级智能数据分析与决策支持平台
 
-> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 113 passed；NL2SQL 37题正确37/37；RAG Recall@3 8/8、MRR 0.938。
+> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 234 passed；NL2SQL 37题正确37/37，留出集首跑 19/20（修复预测拒绝后 20/20）；RAG 30题 Recall@3 29/30、MRR 0.933（回归8/8、留出7/8、扩题14/14），拒答5/5。新增 CSV 数据集上传画像/聚合、报告导出（MD/HTML/CSV）、月份表达式索引（月度趋势 855→185ms 实测）。
 
 ## 原项目说明
 
@@ -16,7 +16,7 @@ FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 | 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
 | 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
 | 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
-| 测试 | 113 个 pytest 用例全部通过 (2026-12-18 审计后实测), 含恶意/非法 SQL 拒绝与资源绕过回归用例 |
+| 测试 | 234 个 pytest 用例全部通过 (2026-12-18 实测), 含恶意/非法 SQL 拒绝、资源绕过、RAG 引用接入、限流与 LLM 非法 SQL 回退回归用例；CI 见 .github/workflows/ci.yml |
 | 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
 
 ## 数据
@@ -39,16 +39,20 @@ UCI Machine Learning Repository **Online Retail II** (dataset 502, CC BY 4.0):
 flowchart LR
     U["浏览器单页前端<br/>static/index.html"] -->|"POST /ask 自然语言"| API["FastAPI<br/>app/main.py"]
     U -->|"POST /query 直查 SQL"| GUARD
-    API --> NL{"nl2sql<br/>app/nl2sql.py"}
+    API --> AGENTS["agents 多智能体编排<br/>Planner/SQL/Analyst/Verifier/<br/>Visualizer/Reporter + 会话追问继承"]
+    AGENTS --> NL{"nl2sql<br/>app/nl2sql.py"}
     NL -->|"配置 LLM_API_KEY 时"| LLM["LLM 路径<br/>OpenAI 兼容接口"]
     NL -->|"默认 / LLM 失败回退"| RULE["规则意图解析<br/>指标 × 维度 × 过滤 × 形态"]
     LLM --> GUARD["sql_guard 三层校验<br/>词法 / 白名单 / LIMIT 封顶"]
     RULE --> GUARD
     GUARD --> DB[("SQLite retail.db<br/>mode=ro + authorizer<br/>10 秒超时熔断")]
-    DB --> OUT["chart 图表规格<br/>conclusion 文字结论"]
+    DB --> ANALYTICS["analytics 确定性分析<br/>描述统计/趋势/异常/排名"]
+    ANALYTICS --> OUT["chart 图表规格<br/>conclusion 文字结论<br/>verification 四项真实校验"]
     OUT --> U
     SCHEMA["schema.py 白名单<br/>唯一事实来源"] -.-> NL
     SCHEMA -.-> GUARD
+    API -->|"GET /dictionary /quality"| QUALITY["quality 数据字典<br/>与质量报告"]
+    API -->|"POST /rag/search 等"| RAG["rag 业务口径检索<br/>TF-IDF + BM25 + RRF"]
 ```
 
 | 模块 | 职责 |
@@ -58,6 +62,12 @@ flowchart LR
 | `app/sql_guard.py` | SQL 安全校验与只读执行 |
 | `app/chart.py` | 结果集 → 图表规格推断 (kpi/line/bar/table) |
 | `app/conclusion.py` | 结果集 → 文字结论 (单值/排名首位/峰谷/首尾变化) |
+| `app/agents.py` | 多智能体编排 (Planner/SQL/Analyst/Verifier/Visualizer/Reporter)、会话追问继承 (年份/年月/半年/国家)、每步 trace |
+| `app/analytics.py` | 确定性分析引擎: 描述统计、环比/同比、趋势、异常点、相关性、排名 (纯标准库) |
+| `app/rag.py` | 业务口径 RAG: 文档切块、中文 bigram 分词、TF-IDF + BM25 两路打分、RRF 融合, 无关问题拒答 |
+| `app/quality.py` | 数据字典与数据质量报告 (缺失/取消单占比等, 只读 SQL) |
+| `app/datasets.py` | CSV 数据集: 解析/类型推断/画像/分组聚合 (限额与列名白名单) |
+| `app/report.py` | 报告渲染: Markdown/HTML/CSV (转义与公式注入防护) |
 | `app/main.py` | FastAPI 接口与前端托管 |
 | `static/index.html` | 问数页面, canvas 绘制折线/柱状图 |
 
@@ -65,7 +75,9 @@ flowchart LR
 
 1. **LLM 路径**: 设置环境变量 `LLM_API_KEY` 后启用 (`LLM_BASE_URL` /
    `LLM_MODEL` 可选), 提示词只提供白名单 schema 与口径, 要求输出单条
-   SELECT; 调用失败自动回退规则路径并在响应 `engine` 字段标注。
+   SELECT; 调用失败、或返回 SQL 未通过安全校验时自动回退规则路径,
+   响应 `engine` 标注 `rule(fallback)`、`intent.fallback_reason` 记录原因;
+   预测/归因类问题在调用 LLM 前即拒绝。
 2. **规则路径** (无 key 时默认, 不调用任何外部服务): 指标 (销售额/
    订单数/客户数/销量/客单价/平均单价/退货金额/退货订单数) × 维度
    (月/季/年/星期/国家/商品/客户) × 过滤 (年/年月/半年/国家/海外/
@@ -95,12 +107,33 @@ flowchart LR
 | GET | `/health` | 状态、行数、时间范围、LLM 是否启用 |
 | GET | `/schema` | 白名单 schema |
 | GET | `/examples` | 示例问题 |
-| POST | `/ask` | `{"question": "2011年每月销售额趋势"}` |
+| POST | `/ask` | `{"question": "2011年每月销售额趋势"}`; 可带 `session_id` 追问, 继承上轮年份/年月/半年/国家过滤 |
 | POST | `/query` | `{"sql": "SELECT ..."}` 直查, 过同一套校验 |
+| GET | `/dictionary` | 数据字典: 表/字段、有效销售口径、币种与数据范围 |
+| GET | `/quality` | 数据质量报告: 总行数、客户/商品缺失、非正数量/单价、取消单占比等 |
+| POST | `/rag/search` | `{"query": "有效销售口径", "k": 3}` 业务口径检索; 无命中时 `refused: true` |
+| GET | `/rag/stats` | 知识库文档/chunk 统计 |
+| POST | `/rag/docs` | 新增/更新口径文档 `{"id", "title", "text"}` (内置文档不可覆盖, 上限 500 篇) |
+| DELETE | `/rag/docs/{doc_id}` | 删除口径文档 (内置文档不可删除) |
+| DELETE | `/sessions/{session_id}` | 清除会话追问记忆 |
+| POST | `/datasets` | 上传 CSV 数据集 `{"name", "csv_text"}` (≤5MB/5万行/50列, 内存存储重启即失, 类型推断+数据画像) |
+| GET | `/datasets`、`/datasets/{id}` | 数据集列表 / 详情 (画像+前20行预览) |
+| DELETE | `/datasets/{id}` | 删除数据集 |
+| POST | `/datasets/{id}/aggregate` | 分组聚合 `{"group_by", "metric", "agg": "sum/avg/count/min/max", "limit"}` (列名白名单防注入) |
+| POST | `/report/export` | 报告导出 `{"question", "format": "md/html/csv"}` 服务端重跑问数后渲染下载 (HTML 转义防 XSS, CSV 公式注入防护) |
 
-`/ask` 响应含 `sql`、`engine` (rule/llm/rule(fallback))、`intent`、
-`columns`、`rows`、`elapsed_ms`、`chart` 规格 (`kpi`/`line`/`bar`/`table`)
-与 `conclusion` 文字结论。
+`/ask` 响应含 `question`、`resolved_question` (继承过滤后的改写问句)、
+`session_id`、`inherited` (本轮继承项)、`sql`、`engine`
+(rule/llm/rule(fallback))、`intent`、`columns`、`rows`、`row_count`、
+`elapsed_ms`、`chart` 规格 (`kpi`/`line`/`bar`/`table`)、`conclusion`
+文字结论、`analysis` (确定性分析结果)、`verification` (四项真实校验:
+sql_guard 复检/行数上限/有限值/结果非空)、`trace` (各 agent 耗时与状态)
+与 `sources`。
+
+鉴权 (可选): 设置环境变量 `INSIGHTFLOW_API_KEY` 后, `/query`、
+`/rag/docs` 的写/删、`/datasets` 上传/删除与 `/sessions/{session_id}` 删除必须带
+`X-API-Key` 头; 未设置时为本地演示开放模式, 部署到公网前必须设置
+或置于反向代理鉴权之后。
 
 ## 快速开始
 
@@ -115,7 +148,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 # 3. 启动服务, 打开 http://localhost:8000
 .venv/bin/uvicorn app.main:app --port 8000
 
-# 4. 跑测试 (113 个)
+# 4. 跑测试 (234 个)
 .venv/bin/python -m pytest tests/ -q
 
 # 5. 跑 37 题评测, 明细写 eval/results.json
@@ -166,7 +199,7 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 验证结果 (实测)
 
-- 测试 113/113 通过 (2026-12-18 全面审计后实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+- 测试 234/234 通过 (2026-12-18 实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
   `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
   500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
   (`tests/test_edges.py`), 以及 LIMIT 等价写法封顶回归 (`tests/test_limit_guard.py`)。
@@ -175,6 +208,18 @@ curl -s -X POST http://127.0.0.1:8000/ask \
   未执行的 2 题是预测/归因类问题, 按设计明确拒绝并计入正确。
   评测题覆盖的是规则路径已支持的句式, 不是留出集, 分数只说明
   已支持句式的结果正确性, 不代表任意自然语言问句的通过率。
+- 留出集 (`scripts/eval_holdout.py`, 与 37 题不重叠的新句式 20 题 +
+  RAG 新问法 8 题, 2026-12-18 写定首跑): NL2SQL 正确 19/20
+  (失败: 「明年销售额会涨吗」返回历史数冒充预测, 已通用修复未来
+  时间词拒绝, 修复后复跑 20/20, 本集自此降级为回归集);
+  RAG Recall@3 7/8、MRR 0.812 (未针对失败题调检索)。
+- `/ask` 已接入 RAG: 响应附 `citations` (口径文档 chunk 原文+引用
+  标识), 结论标注口径依据, 无命中 `knowledge_refused=true` 不编造;
+  `/rag/docs` 新增文档对 `/ask` 立即生效 (同一知识库实例)。
+- 限流: `/ask` `/query` `/rag/search` 每 IP 默认 300 次/分钟
+  (env `INSIGHTFLOW_RATE_LIMIT_PER_MINUTE`, 0=禁用) 超限 429;
+  重查询并发默认 4 (env `INSIGHTFLOW_MAX_CONCURRENT_QUERIES`)
+  等待 5 秒仍满返回 503。进程内计数, 多实例需网关层全局限流。
 - 示例: 「2011年每月销售额趋势」返回 12 个月数据 (2011-11 最高
   £1,509,496.33), 图表类型推断为 line (见上「运行示例」);
   「销售额最高的5个国家」首位 United Kingdom。
@@ -189,8 +234,11 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 - 商品维度按商品名称 (description) 分组, 同名不同编码会合并;
   `Manual`、`DOTCOM POSTAGE` 等非商品行也在源数据内, 排名时会出现。
 - 2011-12 只有 12-01 至 12-09 的数据, 当月数值不可与整月直接比。
-- LLM 路径已实现提示词与 SQL 抽取/校验链路, 无可用 key 时未做
+- LLM 路径已实现提示词与 SQL 抽取/校验/非法 SQL 回退链路
+  (monkeypatch 模拟返回的回归测试覆盖), 无可用 key 时未做真实
   端到端实测; 其输出与规则路径过同一套安全校验。
+- RAG 已接入 `/ask` 引用生成 (见上), 但仍是 TF-IDF/BM25 小语料
+  (内置 10 文档), 评测规模小, 不代表大规模语料效果。
 - 数据为 2009–2011 年零售流水, 金额 GBP; 客户 ID 缺失行不计入
   客户维度统计。
 - 单机 SQLite, 适合分析型只读问数; 并发写入与行级权限不在范围内。

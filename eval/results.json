@@ -9,7 +9,7 @@
       "question": "2011年总销售额是多少",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' LIMIT 1",
+      "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') LIMIT 1",
       "intent": {
         "metric": "销售额",
         "dimension": null,
@@ -22,7 +22,7 @@
       "question": "2010年客单价是多少",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT ROUND(SUM(revenue)/NULLIF(COUNT(DISTINCT invoice),0),2) AS avg_order_value FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2010' LIMIT 1",
+      "sql": "SELECT ROUND(SUM(revenue)/NULLIF(COUNT(DISTINCT invoice),0),2) AS avg_order_value FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2010-01-01' AND invoice_date < '2011-01-01' AND strftime('%Y-%m', invoice_date) >= '2010-01' AND strftime('%Y-%m', invoice_date) < '2011-01') LIMIT 1",
       "intent": {
         "metric": "客单价",
         "dimension": null,
@@ -35,7 +35,7 @@
       "question": "2011年6月订单数",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y-%m', invoice_date) = '2011-06' LIMIT 1",
+      "sql": "SELECT COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-06-01' AND invoice_date < '2011-07-01' AND strftime('%Y-%m', invoice_date) >= '2011-06' AND strftime('%Y-%m', invoice_date) < '2011-07') LIMIT 1",
       "intent": {
         "metric": "订单数",
         "dimension": null,
@@ -74,7 +74,7 @@
       "question": "2011年上半年销售额",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' AND CAST(strftime('%m', invoice_date) AS INTEGER) <= 6 LIMIT 1",
+      "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2011-07-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2011-07') LIMIT 1",
       "intent": {
         "metric": "销售额",
         "dimension": null,
@@ -152,7 +152,7 @@
       "question": "2011年销量是多少",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT SUM(quantity) AS quantity FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' LIMIT 1",
+      "sql": "SELECT SUM(quantity) AS quantity FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') LIMIT 1",
       "intent": {
         "metric": "销量",
         "dimension": null,
@@ -165,7 +165,7 @@
       "question": "2011年客户数是多少",
       "category": "单值",
       "check": "scalar",
-      "sql": "SELECT COUNT(DISTINCT customer_id) AS customers FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' LIMIT 1",
+      "sql": "SELECT COUNT(DISTINCT customer_id) AS customers FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') LIMIT 1",
       "intent": {
         "metric": "客户数",
         "dimension": null,
@@ -178,7 +178,7 @@
       "question": "2011年每月销售额趋势",
       "category": "趋势",
       "check": "rows",
-      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' GROUP BY month ORDER BY month ASC LIMIT 100",
+      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') GROUP BY month ORDER BY month ASC LIMIT 100",
       "intent": {
         "metric": "销售额",
         "dimension": "月份",
@@ -204,7 +204,7 @@
       "question": "英国2011年每月销售额",
       "category": "趋势",
       "check": "rows",
-      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' AND country = 'United Kingdom' GROUP BY month ORDER BY month ASC LIMIT 100",
+      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') AND country = 'United Kingdom' GROUP BY month ORDER BY month ASC LIMIT 100",
       "intent": {
         "metric": "销售额",
         "dimension": "月份",
@@ -217,7 +217,7 @@
       "question": "2010年每月客单价趋势",
       "category": "趋势",
       "check": "rows",
-      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue)/NULLIF(COUNT(DISTINCT invoice),0),2) AS avg_order_value FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2010' GROUP BY month ORDER BY month ASC LIMIT 100",
+      "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, ROUND(SUM(revenue)/NULLIF(COUNT(DISTINCT invoice),0),2) AS avg_order_value FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2010-01-01' AND invoice_date < '2011-01-01' AND strftime('%Y-%m', invoice_date) >= '2010-01' AND strftime('%Y-%m', invoice_date) < '2011-01') GROUP BY month ORDER BY month ASC LIMIT 100",
       "intent": {
         "metric": "客单价",
         "dimension": "月份",
@@ -425,7 +425,7 @@
       "question": "2010年和2011年销售额对比",
       "category": "对比",
       "check": "rows",
-      "sql": "SELECT strftime('%Y', invoice_date) AS year, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) IN ('2010', '2011') GROUP BY year ORDER BY year ASC LIMIT 100",
+      "sql": "SELECT strftime('%Y', invoice_date) AS year, ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2010-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2010-01' AND strftime('%Y-%m', invoice_date) < '2012-01') GROUP BY year ORDER BY year ASC LIMIT 100",
       "intent": {
         "metric": "销售额",
         "dimension": "年份",

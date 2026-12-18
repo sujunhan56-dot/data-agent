@@ -1,6 +1,9 @@
 """InsightFlow Agent 编排层。
 
-Planner -> SQL -> Analyst -> Verifier -> Visualizer -> Reporter。
+Planner -> SQL -> Analyst -> Verifier -> Knowledge(RAG口径引用) ->
+Visualizer -> Reporter。/ask 响应附 citations（命中的口径文档 chunk 与
+引用标识），结论末尾标注口径依据；无命中时 citations=[] 且
+knowledge_refused=True，不编造口径。
 确定性计算在 Python 完成；LLM 只参与 NL2SQL（可选）。
 每步记录 trace（agent/耗时/状态），失败明确抛出不臆测。
 会话记忆：同 session 追问继承上轮年份/年月/半年/国家过滤（显式标注）；
@@ -73,9 +76,25 @@ def _inherit(question, sid):
             inherited.append(f"年份={y.group()}" + (f"（{half}）" if half else ""))
     return prefix + question, inherited
 
+_default_kb = None
+_kb_lock = threading.Lock()
+
+def _get_default_kb():
+    """无注入知识库时懒加载内置口径库（进程内单例，避免每请求重建索引）。"""
+    global _default_kb
+    if _default_kb is None:
+        with _kb_lock:
+            if _default_kb is None:
+                from .rag import KnowledgeBase
+                _default_kb = KnowledgeBase()
+    return _default_kb
+
 class InsightFlow:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, kb=None):
         self.db = db_path
+        # kb 由 main 注入与 /rag/docs 同一实例，用户新增口径文档对 /ask 立即生效；
+        # 未注入时用内置口径库。kb=False 表示显式禁用知识检索。
+        self.kb = kb
 
     def ask(self, question: str, session_id: str | None = None) -> dict:
         sid = session_id or uuid.uuid4().hex[:12]
@@ -126,15 +145,52 @@ class InsightFlow:
                  else "结果为空：当前过滤条件下无数据（聚合为 NULL 或 0 行）"},
             ]
         verification = step("verifier", _verify)
+        # Knowledge：按解析后问题+指标/维度检索业务口径，引用随响应返回；
+        # 检索失败/无命中降级为空引用，不阻断问数，也不编造口径。
+        def _knowledge():
+            if self.kb is False:
+                return []
+            try:
+                kb = self.kb if self.kb is not None else _get_default_kb()
+                query = q
+                if isinstance(intent, dict):
+                    query += " " + " ".join(
+                        str(intent.get(k) or "") for k in ("metric", "dimension"))
+                hits = kb.search(query, k=3)
+            except Exception:
+                return []
+            seen, citations = set(), []
+            for h in hits:  # 同文档多 chunk 只引最相关一块，避免引用刷屏
+                if h["doc_id"] in seen:
+                    continue
+                seen.add(h["doc_id"])
+                citations.append({
+                    "doc_id": h["doc_id"], "title": h["title"],
+                    "chunk_id": h["chunk_id"], "citation": h["citation"],
+                    "chunk": h["chunk"], "score": round(h["score"], 4)})
+            return citations
+        citations = step("knowledge", _knowledge)
         chart = step("visualizer", lambda: chart_spec(result["columns"], result["rows"]))
-        conclusion = step("reporter",
-                          lambda: conclude(result["columns"], result["rows"], intent))
+        def _report():
+            text = conclude(result["columns"], result["rows"], intent)
+            if citations:
+                text += " 口径依据：" + "；".join(
+                    c["citation"] for c in citations) + "。"
+            return text
+        conclusion = step("reporter", _report)
         _remember(sid, q, intent)
         return {"question": question, "resolved_question": q, "session_id": sid,
                 "inherited": inherited, "engine": engine, "intent": intent,
                 **result, "chart": chart, "conclusion": conclusion,
                 "analysis": analysis, "verification": verification,
+                "citations": citations,
+                "knowledge_refused": len(citations) == 0,
                 "trace": trace,
                 "sources": [{"table": "transactions",
                              "dataset": "UCI Online Retail II",
-                             "sql": result.get("sql", sql)}]}
+                             "sql": result.get("sql", sql)}]
+                           + [{"doc_id": c["doc_id"], "title": c["title"],
+                               "chunk_id": c["chunk_id"],
+                               "citation": c["citation"],
+                               "chunk": c["chunk"], "score": c["score"]}
+                              for c in citations]}

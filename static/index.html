@@ -302,6 +302,13 @@
       </form>
       <div class="rag-results" id="ragResults" aria-live="polite"></div>
     </section>
+
+    <section class="rag" aria-label="CSV 数据集上传">
+      <div class="rag-title">CSV 数据集</div>
+      <p class="rag-desc">上传 CSV（≤5MB、≤5 万行）自动识别类型并生成数据画像，可分组聚合。内存存储，重启即失。</p>
+      <input type="file" id="csvFile" accept=".csv,text/csv" aria-label="选择 CSV 文件" style="max-width:100%;font-size:12.5px">
+      <div class="rag-results" id="csvResults" aria-live="polite"></div>
+    </section>
   </aside>
 
   <!-- 主区 -->
@@ -938,6 +945,8 @@ function renderAssistant(msg) {
   html += renderSources(n.sources);
   html += '<div class="card-actions">'
     + (n.conclusion ? '<button class="tool-btn" data-action="copy-conclusion" data-mid="' + esc(msg.id) + '">' + COPY_ICON + "复制结论</button>" : "")
+    + '<button class="tool-btn" data-action="export-report" data-format="md" data-mid="' + esc(msg.id) + '">导出报告 MD</button>'
+    + '<button class="tool-btn" data-action="export-report" data-format="html" data-mid="' + esc(msg.id) + '">导出报告 HTML</button>'
     + '<button class="tool-btn" data-action="follow-up">继续追问</button>'
     + "</div></div>";
   return html;
@@ -1257,6 +1266,93 @@ function downloadCsv(mid) {
   toast("CSV 已导出");
 }
 
+
+async function exportReport(mid, format) {
+  const msg = findMessage(mid);
+  const q = msg && msg.response ? msg.response.question : null;
+  if (!q) { toast("当前结果没有可导出的报告"); return; }
+  try {
+    const r = await fetch("/report/export", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: q, format })
+    });
+    if (!r.ok) throw new Error("导出失败（HTTP " + r.status + "）");
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "insightflow-report." + format;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast("报告已导出");
+  } catch (err) { toast(err.message || "导出失败"); }
+}
+
+/* ---------------- CSV 数据集 ---------------- */
+let csvDataset = null;
+async function uploadCsv(file) {
+  const box = $("#csvResults");
+  if (!file) return;
+  if (file.size > 5_000_000) { box.innerHTML = '<div class="rag-note err">文件超过 5MB 上限</div>'; return; }
+  box.innerHTML = '<div class="rag-note">正在解析…</div>';
+  try {
+    const text = await file.text();
+    const { ok, status, data } = await fetchJson("/datasets", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: file.name, csv_text: text })
+    });
+    if (!ok) throw new Error(detailText(data, "上传失败（HTTP " + status + "）"));
+    const detail = await fetchJson("/datasets/" + encodeURIComponent(data.id));
+    csvDataset = detail.data;
+    renderCsvDataset();
+  } catch (err) {
+    box.innerHTML = '<div class="rag-note err">' + esc(err.message || "上传失败") + "</div>";
+  }
+}
+function renderCsvDataset() {
+  const box = $("#csvResults"), d = csvDataset;
+  if (!d) { box.innerHTML = ""; return; }
+  const cols = d.columns || [];
+  const prof = cols.map(c => {
+    const p = (d.profile || {})[c.name] || {};
+    const extra = p.mean != null ? "均值 " + fmtNum(p.mean)
+      : (p.top_values && p.top_values.length ? "最常见 " + esc(p.top_values[0].value) : "");
+    return '<div class="rag-note"><b>' + esc(c.name) + "</b> · " + esc(c.type)
+      + " · 缺失 " + esc(c.missing) + (extra ? " · " + extra : "") + "</div>";
+  }).join("");
+  const opts = cols.map(c => '<option value="' + esc(c.name) + '">' + esc(c.name) + "</option>").join("");
+  const numOpts = cols.filter(c => c.type === "int" || c.type === "float")
+    .map(c => '<option value="' + esc(c.name) + '">' + esc(c.name) + "</option>").join("");
+  box.innerHTML = '<div class="rag-note"><b>' + esc(d.name) + "</b> · "
+    + fmtNum(d.row_count) + " 行 · " + fmtNum(d.column_count) + " 列</div>" + prof
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
+    + '<select id="csvGroup" aria-label="分组列">' + opts + "</select>"
+    + '<select id="csvMetric" aria-label="指标列">' + numOpts + "</select>"
+    + '<select id="csvAgg" aria-label="聚合方式"><option>sum</option><option>avg</option>'
+    + "<option>count</option><option>min</option><option>max</option></select>"
+    + '<button class="btn btn-primary" id="csvAggBtn" type="button">聚合</button></div>'
+    + '<div id="csvAggResult"></div>';
+  $("#csvAggBtn").addEventListener("click", csvAggregate);
+}
+async function csvAggregate() {
+  const out = $("#csvAggResult");
+  try {
+    const { ok, status, data } = await fetchJson(
+      "/datasets/" + encodeURIComponent(csvDataset.id) + "/aggregate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ group_by: $("#csvGroup").value,
+          metric: $("#csvMetric").value || null, agg: $("#csvAgg").value, limit: 20 })
+      });
+    if (!ok) throw new Error(detailText(data, "聚合失败（HTTP " + status + "）"));
+    const rows = (data.rows || []).map(r =>
+      "<tr>" + data.columns.map(c => "<td>" + esc(r[c] == null ? "—" : fmtNum(r[c])) + "</td>").join("") + "</tr>").join("");
+    out.innerHTML = '<div class="table-wrap" style="margin-top:8px"><table><thead><tr>'
+      + data.columns.map(c => "<th>" + esc(c) + "</th>").join("")
+      + "</tr></thead><tbody>" + rows + "</tbody></table></div>";
+  } catch (err) {
+    out.innerHTML = '<div class="rag-note err">' + esc(err.message || "聚合失败") + "</div>";
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 function autoResizeComposer() {
   const ta = $("#composer");
@@ -1338,6 +1434,8 @@ function init() {
       if (text) copyText(text, "结论已复制");
     } else if (action === "download-csv") {
       downloadCsv(mid);
+    } else if (action === "export-report") {
+      exportReport(mid, act.dataset.format || "md");
     } else if (action === "retry") {
       const msg = findMessage(mid);
       if (msg && msg.question && !asking) {
@@ -1391,6 +1489,7 @@ function init() {
     $("#scrim").classList.add("show");
   });
   $("#scrim").addEventListener("click", closeSidebarMobile);
+  $("#csvFile").addEventListener("change", e => uploadCsv(e.target.files[0]));
   $("#ragForm").addEventListener("submit", e => {
     e.preventDefault();
     const q = $("#ragInput").value.trim();
