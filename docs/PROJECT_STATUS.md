@@ -106,3 +106,5 @@ scripts/build_db.py 才有新索引。未推 GitHub。
   scripts/eval_rag.py 门禁含扩题组，明细 eval/rag_results.json。
 - 全套 234 passed。未推 GitHub，等确认。
   残余：P2-1 Docker build、P2-2 LLM 真实 key 端到端（需用户 key）。
+
+- 2026-12-18 前端去 AI 味改版：深蓝 SaaS 风（圆角卡片/胶囊标签/亮蓝）改为纸面报表风——暖纸底、墨字、发丝线分隔、衬线标题与结论、方角、账本绿仅用于链接/状态/图表；功能与接口不变，截图 `screenshots/insightflow-home-v2.png`、`insightflow-result-v2.png`。未推 GitHub。
