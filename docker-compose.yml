@@ -6,5 +6,27 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      # 可选 PostgreSQL: 设置后入口走 PG (见 README 方言层说明)
+      - INSIGHTFLOW_DATABASE_URL=${INSIGHTFLOW_DATABASE_URL:-}
     volumes:
       - ./data:/app/data:ro
+
+  # 可选 PostgreSQL (默认不启动):
+  #   docker compose --profile postgres up -d postgres
+  #   INSIGHTFLOW_DATABASE_URL=postgresql://insightflow:insightflow@localhost:5432/insightflow \
+  #     .venv/bin/python scripts/build_postgres.py
+  # 再把 INSIGHTFLOW_DATABASE_URL 指向 postgres:5432 启动 insightflow。
+  # 口令仅为本地演示默认, 部署时必须改。
+  postgres:
+    image: postgres:16
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: insightflow
+      POSTGRES_PASSWORD: insightflow
+      POSTGRES_DB: insightflow
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

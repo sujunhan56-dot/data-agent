@@ -317,7 +317,7 @@
         "got": [
           "customer-country-dimensions",
           "revenue-share-ranking",
-          "repurchase"
+          "customer-country-dimensions"
         ],
         "rank": 1,
         "hit": true

@@ -1,0 +1,7 @@
+# 可选: 向量 embedding 混合检索 (默认关闭, 不进生产镜像以免体积膨胀)。
+# 安装后设置 INSIGHTFLOW_EMBEDDING_MODEL=default 启用; 首次启用会从
+# Hugging Face 下载 bge-small-zh-v1.5 的 ONNX 模型 (约 91MB, 512 维)
+# 到 ~/.cache/insightflow-models, 之后可离线运行
+# (INSIGHTFLOW_EMBEDDING_LOCAL_ONLY=1 禁止联网)。无 key, 数据不出本机。
+# fastembed 会带入 onnxruntime/tokenizers/huggingface-hub/numpy 等依赖。
+fastembed==0.7.4

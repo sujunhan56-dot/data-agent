@@ -590,3 +590,82 @@ tests/test_nl2sql_silent_wrong21.py 9 用例，全套 427 passed；
 复跑无回归。README/ARCHITECTURE 测试数对齐 427。未推 GitHub，
 等确认。残余不变：P2-1 Docker build、P2-2 LLM 真实 key
 端到端。
+
+## 本轮开发（2026-12-19 18:04，大件1 PostgreSQL 方言层第一轮）
+按新方向转大件，审计本日已做（17:04 二十一）不再占用本轮。
+新增 app/dialect.py：连接配置解析（INSIGHTFLOW_DATABASE_URL，
+postgresql/postgres/+psycopg/sqlite scheme，密码 repr 脱敏）、
+标识符引用、?→%s 占位符（字面量内不动）、SQLite 形态 SQL 到
+PG 等价翻译（strftime 含 %w 与 %W 公式复刻、date/strftime 修饰符、
+julianday 儒略日常量、substr 时间列、ROUND 双参经 numeric、
+total 空集 0、CAST(invoice AS INTEGER) 取消单守卫、LIKE→ILIKE、
+LIMIT 逗号式、ORDER BY NULL 序显式标注）；未枚举写法
+（%U/substr 负起点/date 'start of month' 等）明确拒绝不近似。
+sql_guard 加 dialect 参数：PG 额外禁词、函数白名单按方言
+（去掉 strftime/julianday/total/typeof，只加翻译层函数）、
+禁 dollar-quoting/E'' 前缀、:: 类型白名单；顺修 CAST(x AS 类型)
+类型名被当别名放行的守卫漏洞（两方言）。run_query_config：
+原文 SQLite 校验→翻译→PG 复检→只读事务+statement_timeout，
+Decimal/datetime 归一 JSON 形态，psycopg 懒加载未装明确报错。
+nl2sql 三处可移植化（半年布尔算术改 CASE、季度/customer_id
+整数拼接改 CAST AS TEXT），SQLite 结果不变。
+tests/test_dialect.py 30 用例（含 40 题规则 SQL 翻译覆盖、
+%W 公式逐日对照 SQLite、假连接执行形态），全套 457 passed。
+**真实 PostgreSQL 未实测**（本机无实例无驱动），/ask 入口仍走
+SQLite，backlog 大件1 保持未勾：下一步真实实例验证后才切入口。
+未推 GitHub，等确认。简历口径仍报已推送 267。
+
+## 本轮开发（2026-12-19 19:04，大件1 PostgreSQL 真实实例验证+入口切换）
+审计本日已做（17:04 二十一）不占用本轮。用嵌入式 PostgreSQL
+16.2（pgserver+psycopg 3.3.10，隔离 venv，未进仓库）灌入全部
+1,067,371 行（invoice_date TIMESTAMP、price/revenue DOUBLE），
+评测集 83 题同题双库对照：70 一致、4 按设计拒绝、1 并列排序
+差异、5 SQLite 本地 10 秒超时而 PG 成功、3 真实不兼容——
+date() 返回 TO_CHAR 文本与 timestamp 比较无运算符（改返回
+DATE，输出归一 ISO 文本）、HAVING 输出别名 PG 不认（规则生成
+6 处改重复表达式）。方言探针再发现 _order_by_nulls 把窗口
+OVER (ORDER BY) 当顶层改写生成非法 SQL（重写为按括号深度
+逐段处理，含窗口帧）、substr 非文本源报错（源统一 CAST AS
+TEXT）、Unix socket 连接串（?host=）解析拒绝。测试文件抽取
+1007 题句式 PG 扫掠：868 执行成功、137 拒绝、2 报错（两段
+对比 value 裸列，改 MAX(CASE) 聚合判定后双库一致）。
+入口切换：INSIGHTFLOW_DATABASE_URL 设置后 /ask /query
+/quality /health 走 PG（health 附 dialect、连接串脱敏），
+未设置仍 SQLite；scripts/build_postgres.py 建表灌数（已有
+数据拒绝覆盖、--replace 重建，先灌数后建索引），psycopg[binary]
+进生产依赖，docker-compose 可选 postgres profile。API 端到端
+实测 health/ask/query/quality 均走 PG 且数值与 SQLite 一致，
+DELETE 直查仍 422。已知残余差异：ROUND 半分边界与 AVG 末位
+（numeric vs double）、并列行顺序、无 NULLIF 除零 PG 报错
+而 SQLite 返回 NULL、date() 月末加月钳制、LLM 生成 SQL 在
+HAVING/WHERE 用输出别名 PG 报错。新增 tests/test_dialect.py
+6 用例，全套 463 passed；留出 20/20、扩展 26/26、RAG 门禁
+复跑无回归。未推 GitHub，等确认。简历口径仍报已推送 267。
+下一优先级：大件2 向量 embedding 混合检索。
+
+## 本轮开发（2026-12-19 20:04，大件2 向量 embedding 混合检索）
+审计本日已做（17:04 二十一）不占用本轮。新增 app/embedding.py：
+本地 ONNX 语义模型 fastembed==0.7.4 + BAAI/bge-small-zh-v1.5
+（512 维，缓存约 91MB，无 key、数据不出本机），默认关闭
+（INSIGHTFLOW_EMBEDDING_MODEL 未设置走原词法路径、不下载）；
+启用后 rag 三路 RRF（TF-IDF/BM25/向量余弦，各路只对过阈值
+chunk 排名），依赖/下载/推理失败自动回退词法并在
+/rag/stats.embedding 如实暴露状态，LOCAL_ONLY 可禁联网。
+顺带修复本机 NO_PROXY 含括号 IPv6 让 httpx 下载直接报错的
+兼容问题（加载期临时过滤、后恢复）。真实模型实测（首次下载
+约 100 秒，缓存后建索引含加载 2.3 秒、35 题查询 0.4-0.6 秒）：
+同一 30 题集混合与词法同为 Recall@3 29/30、MRR 0.933、
+NDCG@3 0.942、拒答 5/5，逐题排名无变化——小语料上无指标
+提升，不宣称提升，故保持默认关闭；8 题集外口语改写探针词法
+3/8、混合 6/8（价值在词面零重叠语义召回）。向量拒答阈值
+0.48 在 35 题上校准（相关最高余弦最低 0.555、拒答最高
+0.405；初值 0.40 曾放行 1 题拒答，已修正）。API 端到端：
+启用时 stats/search/refusal 正确，离线缓存缺失时回退词法
+且 stats 标注原因。新增 tests/test_embedding.py 7 用例
+（假向量只测融合/回退逻辑）与 scripts/eval_rag_embedding.py
+对照评测（eval/rag_embedding_results.json），可选依赖单列
+requirements-embedding.txt 不进生产镜像。全套 471 passed；
+留出 20/20（RAG 7/8）、扩展 26/26、RAG 门禁复跑无回归。
+未推 GitHub，等确认。简历口径仍报已推送 267。
+下一优先级：大件1/2 均完成，前端 React+TS 未经用户再确认
+不抢跑；残余 P2-1 Docker build、P2-2 LLM 真实 key 端到端。

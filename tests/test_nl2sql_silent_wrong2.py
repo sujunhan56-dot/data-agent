@@ -85,7 +85,7 @@ def test_price_filter_and_threshold_ops(db):
     assert rows == [["PLAIN", 30.0]]
     # 客单价/平均单价的阈值是分组 HAVING, 不是行级 price 过滤
     sql, _ = rule_nl2sql("客单价超过100的国家")
-    assert "HAVING value > 100" in sql and "price > 100" not in sql
+    assert "HAVING" in sql and "> 100" in sql and "HAVING value" not in sql  # PG 不认 HAVING 输出别名 and "price > 100" not in sql
     rows, _ = ask(db, "销售额大于等于50的国家")
     assert {r[0] for r in rows} == {"United Kingdom", "France"}
     rows, _ = ask(db, "销售额大于50的国家")

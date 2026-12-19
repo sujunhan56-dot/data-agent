@@ -49,7 +49,7 @@
         "question": "每个季度订单数",
         "category": "维度",
         "check": "rows",
-        "sql": "SELECT strftime('%Y', invoice_date) || '-Q' || ((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) / 3 + 1) AS quarter, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' GROUP BY quarter ORDER BY quarter ASC LIMIT 100",
+        "sql": "SELECT strftime('%Y', invoice_date) || '-Q' || CAST(((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) / 3 + 1) AS TEXT) AS quarter, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' GROUP BY quarter ORDER BY quarter ASC LIMIT 100",
         "intent": {
           "metric": "订单数",
           "dimension": "季度",

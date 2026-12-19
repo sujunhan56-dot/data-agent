@@ -201,7 +201,8 @@ METRICS = [
      "daily_revenue", "日均销售额"),
     (("日均客户数", "平均每天客户数", "每天平均客户数", "平均每日客户数"),
      "ROUND(1.0 * COUNT(DISTINCT CASE WHEN customer_id IS NOT NULL "
-     "THEN customer_id || '@' || substr(invoice_date, 1, 10) END) "
+     "THEN CAST(customer_id AS TEXT) || '@' "
+     "|| substr(invoice_date, 1, 10) END) "
      "/ NULLIF(COUNT(DISTINCT substr(invoice_date, 1, 10)), 0), 2)",
      "daily_customers", "日均客户数"),
     (("日均订单", "平均每天订单"),
@@ -228,12 +229,14 @@ METRICS = [
     (("季均销售额", "平均每季度销售额", "每季度平均销售额"),
      "ROUND(SUM(revenue) / NULLIF(COUNT(DISTINCT "
      "strftime('%Y', invoice_date) || '-Q' || "
-     "((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) / 3 + 1)), 0), 2)",
+     "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) "
+     "/ 3 + 1) AS TEXT)), 0), 2)",
      "quarterly_revenue", "季均销售额"),
     (("季均订单", "平均每季度订单", "每季度平均订单"),
      "ROUND(1.0 * COUNT(DISTINCT invoice) / NULLIF(COUNT(DISTINCT "
      "strftime('%Y', invoice_date) || '-Q' || "
-     "((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) / 3 + 1)), 0), 2)",
+     "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) "
+     "/ 3 + 1) AS TEXT)), 0), 2)",
      "quarterly_orders", "季均订单数"),
     (("年均销售额", "平均每年销售额", "每年平均销售额"),
      "ROUND(SUM(revenue) / NULLIF(COUNT(DISTINCT "
@@ -321,12 +324,14 @@ DIMENSIONS = [
     (("每季度", "按季度", "每个季度", "各季度", "逐季度", "逐季",
       "季度", "quarterly"),
      "strftime('%Y', invoice_date) || '-Q' || "
-     "((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) / 3 + 1)",
+     "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER) - 1) "
+     "/ 3 + 1) AS TEXT)",
      "quarter", "季度", "quarter ASC"),
     # 「每半年/按半年/每两个月」此前粒度被忽略给总额
     (("每半年", "按半年", "半年度", "每半个年"),
      "strftime('%Y', invoice_date) || '-H' || "
-     "((CAST(strftime('%m', invoice_date) AS INTEGER) > 6) + 1)",
+     "(CASE WHEN CAST(strftime('%m', invoice_date) AS INTEGER) > 6 "
+     "THEN '2' ELSE '1' END)",
      "half_year", "半年", "half_year ASC"),
     (("每两个月", "每2个月", "按双月", "双月度"),
      "strftime('%Y', invoice_date) || '-' || "
@@ -684,11 +689,11 @@ def _time_filter(q: str) -> str | None:
                 "FROM transactions), '-6 months')")
     # 最近 N 天/周、昨天/前天: 相对数据集最大日期, 不是相对今天
     if "前天" in q:
-        return ("substr(invoice_date, 1, 10) = date((SELECT "
-                "MAX(invoice_date) FROM transactions), '-2 days')")
+        return ("substr(invoice_date, 1, 10) = substr(date((SELECT "
+                "MAX(invoice_date) FROM transactions), '-2 days'), 1, 10)")
     if "昨天" in q or "昨日" in q:
-        return ("substr(invoice_date, 1, 10) = date((SELECT "
-                "MAX(invoice_date) FROM transactions), '-1 days')")
+        return ("substr(invoice_date, 1, 10) = substr(date((SELECT "
+                "MAX(invoice_date) FROM transactions), '-1 days'), 1, 10)")
     m = re.search(r"(?:最近|近|过去|最后)\s*"
                   r"(\d{1,3}|[一二两三四五六七八九十]{1,3})?\s*(天|日|周|星期)", q)
     if m:
@@ -1604,7 +1609,8 @@ def _lifecycle(q: str) -> tuple[str, dict] | None:
                f"ROUND(100.0 * SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) "
                f"/ COUNT(*), 2) AS {col}_rate_pct FROM per_customer "
                "GROUP BY country "
-               + (f"HAVING {col}_rate_pct "
+               + (f"HAVING ROUND(100.0 * SUM(CASE WHEN {cond} "
+                  f"THEN 1 ELSE 0 END) / COUNT(*), 2) "
                   f"{'>' if rate_thr.group(1) in ('超过', '大于', '高于') else '<'} "
                   f"{float(rate_thr.group(2)):g} " if rate_thr else "")
                + f"ORDER BY {col}_rate_pct "
@@ -1816,7 +1822,7 @@ def _having(q: str, metric, where: list[str]) -> tuple[str, dict] | None:
                                       if dim_alias == "customer_id" else []))
         grouped = (f"SELECT {dim_expr} AS {dim_alias}, {expr} AS value "
                    f"FROM transactions WHERE {cond} GROUP BY {dim_alias} "
-                   f"HAVING value BETWEEN {lo:g} AND {hi:g}")
+                   f"HAVING {expr} BETWEEN {lo:g} AND {hi:g}")
         label = f"{metric_name}在{lo:g}到{hi:g}之间"
         if any(k in q for k in ("有多少", "有几个", "有几种", "数量", "个数")) or \
                 re.search(r"(?:客户数|国家数|商品数|多少个|多少位|多少家)"
@@ -1863,7 +1869,7 @@ def _having(q: str, metric, where: list[str]) -> tuple[str, dict] | None:
                                       if dim_alias == "customer_id" else []))
         grouped = (f"SELECT {dim_expr} AS {dim_alias}, {expr} AS value "
                    f"FROM transactions WHERE {cond} GROUP BY {dim_alias} "
-                   f"HAVING value {op} {value:g}")
+                   f"HAVING {expr} {op} {value:g}")
         label = f"{metric_name}达到{value:g}{dm.group(3) or '以上'}"
         if any(k in q for k in ("有多少", "有几个", "有几种", "数量", "个数")) or \
                 re.search(r"(?:客户数|国家数|商品数|多少个|多少位|多少家)"
@@ -1914,7 +1920,7 @@ def _having(q: str, metric, where: list[str]) -> tuple[str, dict] | None:
                                   if dim_alias == "customer_id" else []))
     grouped = (f"SELECT {dim_expr} AS {dim_alias}, {expr} AS value "
                f"FROM transactions WHERE {cond} GROUP BY {dim_alias} "
-               f"HAVING value {op} {value:g}")
+               f"HAVING {expr} {op} {value:g}")
     label = (f"{metric_name}{op_word}"
              f"{value:.0f}" if value == int(value) else
              f"{metric_name}{op_word}{value:g}")
@@ -2760,8 +2766,8 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
     m = re.search(r"^平均每(季度|月|周|年)(客户数|销量)$", q)
     if m:
         _per20 = {"季度": "strftime('%Y', invoice_date) || '-Q' || "
-                          "((CAST(strftime('%m', invoice_date) "
-                          "AS INTEGER) - 1) / 3 + 1)",
+                          "CAST(((CAST(strftime('%m', invoice_date) "
+                          "AS INTEGER) - 1) / 3 + 1) AS TEXT)",
                   "月": "strftime('%Y-%m', invoice_date)",
                   "周": "strftime('%Y-W%W', invoice_date)",
                   "年": "strftime('%Y', invoice_date)"}[m.group(1)]
@@ -3587,7 +3593,12 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
         return ("SELECT seg, value AS " + _al + " FROM (SELECT "
                 "CASE WHEN " + cond_a + " THEN '" + label_a
                 + "' ELSE '" + label_b + "' END AS seg, "
-                "CASE WHEN " + cond_a + " THEN " + _ea
+                # 分支判定必须聚合化: 裸 cond_a 含 invoice_date,
+                # SQLite 靠任意行语义蒙对, PG 直接报错 (2026-12-19
+                # 真实 PG 扫掠 1007 题仅此形态 2 题失败)。组内
+                # cond_a 恒真/恒假, MAX(CASE...) 判定等价。
+                "CASE WHEN MAX(CASE WHEN " + cond_a
+                + " THEN 1 ELSE 0 END) = 1 THEN " + _ea
                 + " ELSE " + _eb + " END AS value "
                 "FROM transactions WHERE " + _V18 + " GROUP BY seg) "
                 "ORDER BY CASE seg WHEN '" + label_a
@@ -4110,8 +4121,8 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
     if m and _countries_in(m.group(1)):
         ctry = _countries_in(m.group(1))[0]
         qexpr = ("strftime('%Y', invoice_date) || '-Q' || "
-                 "((CAST(strftime('%m', invoice_date) AS INTEGER) - 1)"
-                 " / 3 + 1)")
+                 "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER) - 1)"
+                 " / 3 + 1) AS TEXT)")
         sql = (f"SELECT {qexpr} AS quarter, "
                "ROUND(SUM(CASE WHEN country = "
                f"'{ctry}' THEN revenue ELSE 0 END), 2) AS revenue, "
@@ -5202,8 +5213,8 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
             "月份": ("strftime('%Y-%m', invoice_date)", "month", "月份"),
             "月": ("strftime('%Y-%m', invoice_date)", "month", "月份"),
             "季度": ("strftime('%Y', invoice_date) || '-Q' || "
-                     "((CAST(strftime('%m', invoice_date) AS INTEGER)"
-                     " - 1) / 3 + 1)", "quarter", "季度"),
+                     "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER)"
+                     " - 1) / 3 + 1) AS TEXT)", "quarter", "季度"),
             "年": ("strftime('%Y', invoice_date)", "year", "年份"),
             "星期": ("strftime('%w', invoice_date)", "weekday", "星期"),
             "客户": ("customer_id", "customer_id", "客户"),
@@ -5537,7 +5548,7 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
         cond = " AND ".join(_filters(q, is_return=False))
         grouped = ("SELECT invoice, ROUND(SUM(revenue),2) AS revenue "
                    f"FROM transactions WHERE {cond} GROUP BY invoice "
-                   f"HAVING revenue {op} {value:g}")
+                   f"HAVING ROUND(SUM(revenue),2) {op} {value:g}")
         if any(k in q for k in ("有哪些", "列出", "明细")):
             sql = (f"WITH grouped AS ({grouped}) SELECT invoice, revenue "
                    "FROM grouped ORDER BY revenue DESC LIMIT 100")
@@ -5702,7 +5713,7 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
                    "ROUND(SUM(revenue),2) AS revenue "
                    f"FROM transactions WHERE {cond} "
                    "GROUP BY customer_id, invoice "
-                   f"HAVING revenue {op} {value:g}")
+                   f"HAVING ROUND(SUM(revenue),2) {op} {value:g}")
         if any(k in q for k in ("客户数", "有多少", "有几个", "多少个")):
             sql = (f"WITH grouped AS ({grouped}) "
                    "SELECT COUNT(DISTINCT customer_id) AS customers "
@@ -6325,8 +6336,8 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
         if any(k in q for k in ("季度", "每季")):
             # 季度同比/环比此前按月算, 周期悄悄变了
             qexpr = ("strftime('%Y', invoice_date) || '-Q' || "
-                     "((CAST(strftime('%m', invoice_date) AS INTEGER)"
-                     " - 1) / 3 + 1)")
+                     "CAST(((CAST(strftime('%m', invoice_date) AS INTEGER)"
+                     " - 1) / 3 + 1) AS TEXT)")
             cond_q = " AND ".join(base_where)
             cte_q = (f"WITH quarterly AS (SELECT {qexpr} AS quarter, "
                      f"{expr} AS value FROM transactions "
@@ -6341,8 +6352,8 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
                        "ROUND(100.0 * (cur.value - prev.value) "
                        "/ NULLIF(prev.value, 0), 2) AS yoy_pct "
                        "FROM quarterly AS cur JOIN quarterly AS prev "
-                       "ON prev.quarter = (CAST(substr(cur.quarter, 1, 4) "
-                       "AS INTEGER) - 1) || substr(cur.quarter, 5) "
+                       "ON prev.quarter = CAST((CAST(substr(cur.quarter, 1, 4) "
+                       "AS INTEGER) - 1) AS TEXT) || substr(cur.quarter, 5) "
                        f"WHERE cur.quarter LIKE '{year}-%' "
                        "ORDER BY quarter ASC LIMIT 4")
                 return sql, {"metric": metric_name + "同比",
@@ -6662,7 +6673,7 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
             w for w in where if not w.startswith("country"))
         grouped = ("SELECT country, " + expr + " AS value "
                    f"FROM transactions WHERE {base_cond} "
-                   "GROUP BY country HAVING value " + op +
+                   "GROUP BY country HAVING " + expr + " " + op +
                    f" (SELECT {expr} FROM transactions "
                    f"WHERE {base_cond} AND country = '{ref}')")
         if any(k in q for k in ("有多少", "有几个", "国家数", "多少个")):
@@ -6693,7 +6704,7 @@ def rule_nl2sql(question: str) -> tuple[str, dict]:
             w for w in where if not w.startswith("country"))
         grouped = ("SELECT country, " + expr + " AS value "
                    f"FROM transactions WHERE {base_cond} "
-                   "GROUP BY country HAVING value " + op +
+                   "GROUP BY country HAVING " + expr + " " + op +
                    f" {factor:g} * (SELECT {expr} FROM transactions "
                    f"WHERE {base_cond} AND country = '{ref}')")
         sql = (f"WITH grouped AS ({grouped}) SELECT country, "

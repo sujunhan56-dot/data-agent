@@ -42,6 +42,8 @@ from .chart import chart_spec
 from .conclusion import conclude
 from .nl2sql import NlParseError, llm_available, llm_info, nl2sql
 from .schema import TABLES, schema_text
+from .dialect import (POSTGRESQL, SQLITE, DatabaseConfig, DialectError,
+                      config_from_env, redact_url)
 from .sql_guard import SqlRejected, run_query
 from .agents import InsightFlow, clear_session
 from .quality import data_dictionary, quality_report
@@ -49,8 +51,11 @@ from .ratelimit import RateLimiter
 from .datasets import DatasetError, DatasetStore
 from .report import render_csv, render_html, render_markdown
 try:
+    from .embedding import embedder_from_env
     from .rag import BUILTIN_DOCUMENTS, KnowledgeBase
-    _kb = KnowledgeBase()
+    # 向量路默认关闭 (INSIGHTFLOW_EMBEDDING_MODEL 未设置); 启用后
+    # 模型不可用会自动回退词法检索, 状态见 GET /rag/stats。
+    _kb = KnowledgeBase(embedder=embedder_from_env())
     _BUILTIN_IDS = {d["id"] for d in BUILTIN_DOCUMENTS}
 except Exception:
     _kb = None
@@ -70,6 +75,17 @@ def _require_api_key(x_api_key: str | None) -> None:
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("DATA_AGENT_DB", ROOT / "data" / "retail.db"))
+
+
+def _db_config() -> DatabaseConfig:
+    """当前数据库配置: INSIGHTFLOW_DATABASE_URL 优先 (PostgreSQL),
+    未设置时 SQLite 默认路径, 与历史行为一致。每次调用读环境,
+    便于测试与运行时切换; 配置非法收敛为 SqlRejected (422/503),
+    不把连接串原文带进错误信息。"""
+    try:
+        return config_from_env(DB_PATH)
+    except DialectError as exc:
+        raise SqlRejected(f"数据库配置非法: {exc}") from exc
 
 app = FastAPI(title="InsightFlow 企业级智能数据分析平台", version="2.0.0")
 
@@ -180,15 +196,17 @@ def index():
     return FileResponse(ROOT / "static" / "index.html")
 
 
-@lru_cache(maxsize=1)
-def _db_info() -> dict:
-    """行数/时间范围优先读建库时生成的 stats.json, 避免每次全表扫描。"""
-    stats_path = DB_PATH.parent / "stats.json"
-    if stats_path.exists():
-        s = json.loads(stats_path.read_text(encoding="utf-8"))
-        return {"rows": s["rows_total"], "date_min": s["date_min"],
-                "date_max": s["date_max"]}
-    info = run_query(DB_PATH,
+@lru_cache(maxsize=4)
+def _db_info(config: DatabaseConfig) -> dict:
+    """行数/时间范围: SQLite 优先读建库 stats.json 免全表扫描;
+    PostgreSQL 直接查 (COUNT/MIN/MAX, 结果按配置缓存)。"""
+    if config.dialect == SQLITE:
+        stats_path = Path(config.sqlite_path).parent / "stats.json"
+        if stats_path.exists():
+            s = json.loads(stats_path.read_text(encoding="utf-8"))
+            return {"rows": s["rows_total"], "date_min": s["date_min"],
+                    "date_max": s["date_max"]}
+    info = run_query(config,
                      "SELECT COUNT(*) AS rows, MIN(invoice_date) AS date_min, "
                      "MAX(invoice_date) AS date_max FROM transactions")
     return dict(zip(info["columns"], info["rows"][0]))
@@ -196,15 +214,21 @@ def _db_info() -> dict:
 
 @app.get("/health")
 def health():
-    """健康检查: 库未构建返回 503 并提示先跑 build_db。"""
-    if not DB_PATH.exists():
+    """健康检查: 库未构建/不可达返回 503 并提示下一步。"""
+    try:
+        config = _db_config()
+    except SqlRejected as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if config.dialect == SQLITE and not Path(config.sqlite_path).exists():
         raise HTTPException(status_code=503,
                             detail="数据库未构建: 先运行 scripts/build_db.py")
     try:
-        row = _db_info()
+        row = _db_info(config)
     except SqlRejected as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"status": "ok", "db": str(DB_PATH.name), **row,
+    db_name = (Path(config.sqlite_path).name if config.dialect == SQLITE
+               else redact_url(config.url))
+    return {"status": "ok", "db": db_name, "dialect": config.dialect, **row,
             "llm_enabled": llm_available(), "llm": llm_info()}
 
 
@@ -227,7 +251,7 @@ def ask(body: AskBody):
     try:
         # 注入与 /rag/docs 同一知识库实例，用户新增口径对 /ask 立即生效
         return _run_heavy(
-            lambda: InsightFlow(DB_PATH, kb=_kb).ask(body.question,
+            lambda: InsightFlow(_db_config(), kb=_kb).ask(body.question,
                                                      body.session_id))
     except (NlParseError, SqlRejected) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -238,7 +262,7 @@ def query(body: QueryBody, x_api_key: str | None = Header(default=None)):
     """直查 SQL: 与 /ask 共用 sql_guard, 不提供绕过校验的入口。"""
     _require_api_key(x_api_key)
     try:
-        result = _run_heavy(lambda: run_query(DB_PATH, body.sql))
+        result = _run_heavy(lambda: run_query(_db_config(), body.sql))
     except SqlRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {**result, "chart": chart_spec(result["columns"], result["rows"]),
@@ -252,7 +276,10 @@ def dictionary():
 
 @app.get("/quality")
 def quality():
-    return quality_report(DB_PATH)
+    try:
+        return quality_report(_db_config())
+    except SqlRejected as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/rag/search")
@@ -348,7 +375,7 @@ def report_export(body: ReportBody):
                             detail="format 只支持 md/html/csv")
     try:
         result = _run_heavy(
-            lambda: InsightFlow(DB_PATH, kb=_kb).ask(body.question,
+            lambda: InsightFlow(_db_config(), kb=_kb).ask(body.question,
                                                      body.session_id))
     except (NlParseError, SqlRejected) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

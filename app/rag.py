@@ -1,9 +1,13 @@
-"""业务知识 RAG: 指标口径文档的确定性检索, 纯标准库、无向量服务、无外部调用。
+"""业务知识 RAG: 指标口径文档的确定性检索, 默认纯标准库、无外部调用。
 
 流程: 文档按句切 chunk -> 中文 bigram + 英文词 tokenize ->
 TF-IDF 余弦与 BM25 两路打分 -> RRF (Reciprocal Rank Fusion) 融合排序。
-无关问题拒答: 候选 chunk 的 TF-IDF 余弦低于阈值 (默认 0.08) 时不返回,
-即 search 返回空列表, 调用方应据此回答"知识库中没有相关口径"而不是编造。
+可选第三路: 传入 embedder (app/embedding.py, 本地 ONNX 语义模型,
+默认关闭) 时加稠密向量余弦一路做混合检索; embedder 不可用时自动
+回退两路词法检索, 状态见 stats()["embedding"], 不冒充已启用。
+无关问题拒答: 候选 chunk 的 TF-IDF 余弦低于阈值 (默认 0.08) 且
+(无向量路或向量余弦低于 min_dense_cosine) 时不返回, 即 search
+返回空列表, 调用方应据此回答"知识库中没有相关口径"而不是编造。
 
 内置文档与 app/schema.py 的白名单口径保持一致 (字段、有效销售过滤、
 数据范围 2009-12-01 至 2011-12-09、金额单位 GBP)。
@@ -215,11 +219,15 @@ def tokenize(text: str) -> list[str]:
 
 # ---------------------------------------------------------------- 知识库
 class KnowledgeBase:
-    """内存业务知识库: TF-IDF 余弦 + BM25, RRF 融合, 无关问题拒答。
+    """内存业务知识库: TF-IDF 余弦 + BM25 (+可选向量路), RRF 融合。
 
     documents 为 None 时加载内置业务文档; 传空列表得到空库;
     元素可以是 {id/doc_id, title, text} 字典或 (id, title, text) 元组。
-    min_cosine 是拒答阈值: 最高余弦低于它时 search 返回 []。
+    min_cosine 是词法拒答阈值: 最高 TF-IDF 余弦低于它、且向量路
+    (若启用) 最高余弦低于 min_dense_cosine 时 search 返回 []。
+    embedder 须提供 embed_documents(list[str]) 与 embed_query(str),
+    返回 L2 归一化向量; 为 None (默认) 时纯词法检索, 行为与此前一致。
+    embedder 在建索引或查询时失败会自动降级词法路径并记录状态。
     语料规模小, 每次增删后全量重建索引, 保证结果确定且无增量漂移。
     """
 
@@ -229,10 +237,19 @@ class KnowledgeBase:
 
     def __init__(self, documents: Iterable | None = None, *,
                  min_cosine: float = 0.08,
-                 chunk_size: int = 240, chunk_overlap: int = 40):
+                 chunk_size: int = 240, chunk_overlap: int = 40,
+                 embedder=None, min_dense_cosine: float = 0.48):
         self.min_cosine = min_cosine
+        self.min_dense_cosine = min_dense_cosine
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        self._embedder = embedder
+        self._embedding_status: dict = {
+            "enabled": False,
+            "model": getattr(embedder, "model_name", None),
+            "dimension": None,
+            "error": None if embedder is not None else "未启用 (默认词法检索)",
+        }
         self._docs: dict[str, dict] = {}
         self._chunks: list[dict] = []
         self._idf_tfidf: dict[str, float] = {}
@@ -305,44 +322,106 @@ class KnowledgeBase:
                    for t, f in c["tf"].items()}
             norm = math.sqrt(sum(w * w for w in vec.values()))
             c["vector"] = {t: w / norm for t, w in vec.items()} if norm else {}
+            c["dense"] = None
+        self._rebuild_dense()
+
+    def _rebuild_dense(self) -> None:
+        """向量路建索引: 失败只降级这一路, 词法索引不受影响。"""
+        if self._embedder is None:
+            return
+        status = {"enabled": False,
+                  "model": getattr(self._embedder, "model_name", None),
+                  "dimension": None, "error": None}
+        if not self._chunks:
+            status["error"] = "知识库为空, 未建向量索引"
+            self._embedding_status = status
+            return
+        try:
+            texts = [f"{c['title']} {c['chunk']}" for c in self._chunks]
+            vectors = self._embedder.embed_documents(texts)
+            if len(vectors) != len(self._chunks):
+                raise ValueError(
+                    f"向量数 {len(vectors)} 与 chunk 数 "
+                    f"{len(self._chunks)} 不一致")
+            dims = {len(v) for v in vectors}
+            if len(dims) != 1 or 0 in dims:
+                raise ValueError(f"向量维度不一致: {sorted(dims)}")
+            if not all(math.isfinite(x) for v in vectors for x in v):
+                raise ValueError("向量含非有限值")
+        except Exception as e:  # 回退词法路径, 不让增删文档因此失败
+            status["error"] = f"{type(e).__name__}: {e}"[:300]
+            self._embedding_status = status
+            return
+        for c, v in zip(self._chunks, vectors):
+            c["dense"] = [float(x) for x in v]
+        status.update(enabled=True, dimension=len(vectors[0]))
+        self._embedding_status = status
 
     # -- 检索 ------------------------------------------------------------
+    def _dense_scores(self, query: str) -> dict[int, float]:
+        """向量路余弦 (向量已归一化, 点积即余弦); 不可用时返回 {}。
+
+        查询时推理失败会把向量路整体降级并记录状态, 本次及后续
+        检索走词法路径, 不让单次推理异常打断问答。
+        """
+        if self._embedder is None or not self._embedding_status["enabled"]:
+            return {}
+        try:
+            q = self._embedder.embed_query(query)
+            dim = self._embedding_status["dimension"]
+            if len(q) != dim or not all(math.isfinite(x) for x in q):
+                raise ValueError("查询向量维度与索引不一致或含非有限值")
+        except Exception as e:
+            self._embedding_status = {
+                **self._embedding_status, "enabled": False,
+                "error": f"查询时降级: {type(e).__name__}: {e}"[:300]}
+            for c in self._chunks:
+                c["dense"] = None
+            return {}
+        return {i: sum(a * b for a, b in zip(q, c["dense"]))
+                for i, c in enumerate(self._chunks) if c["dense"] is not None}
+
     def search(self, query: str, k: int = 3) -> list[dict]:
         """检索最相关 chunk, 返回 [{doc_id, title, chunk, citation, score, ...}]。
 
-        score 是归一化 RRF 融合分 (0~1, 两路都排第一时为 1);
-        另附 tfidf_cosine 与 bm25 原始分便于核查。无关问题 (最高余弦
-        低于 min_cosine) 或空查询返回 [], 即拒答。
+        score 是归一化 RRF 融合分 (0~1, 各路都排第一时为 1);
+        另附 tfidf_cosine、bm25 与 dense_cosine (向量路未启用时为
+        None) 原始分便于核查。无关问题 (词法余弦低于 min_cosine 且
+        向量余弦低于 min_dense_cosine) 或空查询返回 [], 即拒答。
         """
-        if k <= 0 or not self._chunks:
+        if k <= 0 or not self._chunks or not (query or "").strip():
             return []
-        q_tf = Counter(t for t in tokenize(query or "")
+        q_tf = Counter(t for t in tokenize(query)
                        if t in self._idf_tfidf)
-        if not q_tf:
-            return []
-        q_vec = {t: (1.0 + math.log(f)) * self._idf_tfidf[t]
-                 for t, f in q_tf.items()}
-        q_norm = math.sqrt(sum(w * w for w in q_vec.values()))
-        q_vec = {t: w / q_norm for t, w in q_vec.items()}
-
         cosine: dict[int, float] = {}
         bm25: dict[int, float] = {}
-        for i, c in enumerate(self._chunks):
-            cos = sum(w * c["vector"].get(t, 0.0) for t, w in q_vec.items())
-            if cos <= 0:
-                continue
-            cosine[i] = cos
-            score = 0.0
-            for t in q_tf:
-                f = c["tf"].get(t, 0)
-                if f:
-                    denom = f + self._BM25_K1 * (
-                        1 - self._BM25_B
-                        + self._BM25_B * c["length"] / self._avg_len)
-                    score += self._idf_bm25[t] * f * (self._BM25_K1 + 1) / denom
-            bm25[i] = score
+        if q_tf:
+            q_vec = {t: (1.0 + math.log(f)) * self._idf_tfidf[t]
+                     for t, f in q_tf.items()}
+            q_norm = math.sqrt(sum(w * w for w in q_vec.values()))
+            q_vec = {t: w / q_norm for t, w in q_vec.items()}
+            for i, c in enumerate(self._chunks):
+                cos = sum(w * c["vector"].get(t, 0.0)
+                          for t, w in q_vec.items())
+                if cos <= 0:
+                    continue
+                cosine[i] = cos
+                score = 0.0
+                for t in q_tf:
+                    f = c["tf"].get(t, 0)
+                    if f:
+                        denom = f + self._BM25_K1 * (
+                            1 - self._BM25_B
+                            + self._BM25_B * c["length"] / self._avg_len)
+                        score += self._idf_bm25[t] * f \
+                            * (self._BM25_K1 + 1) / denom
+                bm25[i] = score
 
-        candidates = [i for i, cos in cosine.items() if cos >= self.min_cosine]
+        dense = self._dense_scores(query)
+        candidates = sorted(
+            {i for i, cos in cosine.items() if cos >= self.min_cosine}
+            | {i for i, cos in dense.items()
+               if cos >= self.min_dense_cosine})
         if not candidates:
             return []
 
@@ -350,15 +429,25 @@ class KnowledgeBase:
             ordered = sorted(scores, key=lambda i: (-scores[i], i))
             return {i: r + 1 for r, i in enumerate(ordered)}
 
-        rank_cos, rank_bm25 = ranks(cosine), ranks(bm25)
-        max_rrf = 2.0 / (self._RRF_K + 1)
+        # 各路只对过该路阈值的 chunk 排名: 低于阈值的弱命中不算证据,
+        # 否则纯语义强命中 (只有向量路) 会被词法弱命中压过。
+        lex_pass = {i: c for i, c in cosine.items() if c >= self.min_cosine}
+        legs = [ranks(lex_pass),
+                ranks({i: bm25[i] for i in lex_pass})] if lex_pass else []
+        dense_pass = {i: c for i, c in dense.items()
+                      if c >= self.min_dense_cosine}
+        if dense_pass:
+            legs.append(ranks(dense_pass))
+        max_rrf = len(legs) / (self._RRF_K + 1)
         fused = {}
         for i in candidates:
-            raw = 1.0 / (self._RRF_K + rank_cos[i]) \
-                + 1.0 / (self._RRF_K + rank_bm25[i])
-            fused[i] = raw / max_rrf
-        ordered = sorted(candidates,
-                         key=lambda i: (-fused[i], -cosine[i], i))[:k]
+            raw = sum(1.0 / (self._RRF_K + leg[i])
+                      for leg in legs if i in leg)
+            fused[i] = raw / max_rrf if max_rrf else 0.0
+        ordered = sorted(
+            candidates,
+            key=lambda i: (-fused[i], -cosine.get(i, 0.0),
+                           -dense.get(i, 0.0), i))[:k]
         return [{
             "doc_id": self._chunks[i]["doc_id"],
             "title": self._chunks[i]["title"],
@@ -368,8 +457,9 @@ class KnowledgeBase:
             "citation": f"[{self._chunks[i]['doc_id']}] "
                         f"{self._chunks[i]['title']}",
             "score": fused[i],
-            "tfidf_cosine": cosine[i],
-            "bm25": bm25[i],
+            "tfidf_cosine": cosine.get(i, 0.0),
+            "bm25": bm25.get(i, 0.0),
+            "dense_cosine": dense.get(i) if dense else None,
         } for i in ordered]
 
     def stats(self) -> dict:
@@ -383,4 +473,5 @@ class KnowledgeBase:
                 sum(len(c["chunk"]) for c in self._chunks) / n if n else 0.0),
             "average_chunk_tokens": self._avg_len,
             "document_ids": list(self._docs),
+            "embedding": dict(self._embedding_status),
         }

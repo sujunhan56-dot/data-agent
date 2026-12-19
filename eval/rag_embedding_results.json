@@ -1,0 +1,411 @@
+{
+  "note": "同一 30 题集 (回归8+留出8+扩题14) + 5 题拒答; 词法=TF-IDF/BM25 两路 RRF, 混合=再加向量余弦第三路 RRF; 小语料 (10 文档) 指标不代表大规模效果。",
+  "model": "BAAI/bge-small-zh-v1.5",
+  "embedding_status": {
+    "enabled": true,
+    "model": "BAAI/bge-small-zh-v1.5",
+    "dimension": 512,
+    "error": null
+  },
+  "index_seconds_including_model_load": 2.4,
+  "query_seconds_35_questions": 0.63,
+  "lexical": {
+    "total": {
+      "total": 30,
+      "hits": 29,
+      "recall_at_3": "29/30",
+      "recall_at_3_value": 0.967,
+      "mrr": 0.933,
+      "ndcg_at_3": 0.942
+    },
+    "refusal": {
+      "total": 5,
+      "correct": 5,
+      "accuracy": "5/5",
+      "recall_at_3": "5/5",
+      "recall_at_3_value": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_3": 1.0,
+      "metric_definition": "拒答组无期望文档、无排名，三项均为拒答正确率（search 返回空=1，否则 0）"
+    }
+  },
+  "hybrid": {
+    "total": {
+      "total": 30,
+      "hits": 29,
+      "recall_at_3": "29/30",
+      "recall_at_3_value": 0.967,
+      "mrr": 0.933,
+      "ndcg_at_3": 0.942
+    },
+    "refusal": {
+      "total": 5,
+      "correct": 5,
+      "accuracy": "5/5",
+      "recall_at_3": "5/5",
+      "recall_at_3_value": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_3": 1.0,
+      "metric_definition": "拒答组无期望文档、无排名，三项均为拒答正确率（search 返回空=1，否则 0）"
+    }
+  },
+  "rank_diffs": [],
+  "hybrid_refusal_results": [
+    {
+      "question": "明天南宁会不会下雨，出门要带伞吗",
+      "expected": [],
+      "got": [],
+      "passed": true
+    },
+    {
+      "question": "红烧肉怎么做才肥而不腻",
+      "expected": [],
+      "got": [],
+      "passed": true
+    },
+    {
+      "question": "光合作用是植物怎么制造氧气的",
+      "expected": [],
+      "got": [],
+      "passed": true
+    },
+    {
+      "question": "世界杯足球决赛的门票在哪里买",
+      "expected": [],
+      "got": [],
+      "passed": true
+    },
+    {
+      "question": "吉他弦断了应该怎么换",
+      "expected": [],
+      "got": [],
+      "passed": true
+    }
+  ],
+  "hybrid_results": [
+    {
+      "question": "客单价怎么计算",
+      "expected": "avg-order-value",
+      "got": [
+        "avg-order-value",
+        "valid-sales",
+        "repurchase"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "有效销售口径是什么",
+      "expected": "valid-sales",
+      "got": [
+        "valid-sales",
+        "revenue-share-ranking",
+        "returns-cancellations"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "复购客户怎么定义",
+      "expected": "repurchase",
+      "got": [
+        "repurchase",
+        "avg-order-value",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "同比和环比区别",
+      "expected": "yoy-growth",
+      "got": [
+        "yoy-growth",
+        "revenue-share-ranking",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "退货取消单怎么处理",
+      "expected": "returns-cancellations",
+      "got": [
+        "returns-cancellations",
+        "valid-sales",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "customer_id为空怎么办",
+      "expected": "field-dictionary",
+      "got": [
+        "customer-country-dimensions",
+        "field-dictionary",
+        "field-dictionary"
+      ],
+      "rank": 2,
+      "hit": true
+    },
+    {
+      "question": "异常检测用什么方法",
+      "expected": "anomaly-detection",
+      "got": [
+        "anomaly-detection"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "数据时间范围和币种",
+      "expected": "data-scope",
+      "got": [
+        "data-scope",
+        "yoy-growth",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "每单平均花多少钱这个指标怎么算",
+      "expected": "avg-order-value",
+      "got": [
+        "avg-order-value",
+        "data-scope",
+        "valid-sales"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "取消的订单算进销售额吗",
+      "expected": "valid-sales",
+      "got": [
+        "valid-sales",
+        "returns-cancellations",
+        "repurchase"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "买过两次以上的客户占比怎么定义",
+      "expected": "repurchase",
+      "got": [
+        "repurchase",
+        "revenue-share-ranking",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "和去年同一个月比增长多少叫什么",
+      "expected": "yoy-growth",
+      "got": [
+        "yoy-growth",
+        "customer-country-dimensions",
+        "data-scope"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "退货的钱怎么统计",
+      "expected": "returns-cancellations",
+      "got": [
+        "returns-cancellations",
+        "valid-sales",
+        "avg-order-value"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "没有客户编号的数据怎么处理",
+      "expected": "field-dictionary",
+      "got": [
+        "data-scope",
+        "yoy-growth",
+        "customer-country-dimensions"
+      ],
+      "rank": null,
+      "hit": false
+    },
+    {
+      "question": "哪个月的数据不完整要注意",
+      "expected": "data-scope",
+      "got": [
+        "yoy-growth",
+        "data-scope",
+        "customer-country-dimensions"
+      ],
+      "rank": 2,
+      "hit": true
+    },
+    {
+      "question": "前几大国家占了多少份额怎么算",
+      "expected": "revenue-share-ranking",
+      "got": [
+        "revenue-share-ranking",
+        "data-scope",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "我想把退货也算进销售额里，能跟平时的口径混着算吗",
+      "expected": "valid-sales",
+      "got": [
+        "valid-sales",
+        "returns-cancellations",
+        "revenue-share-ranking"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "一张单买了好几样东西，算客单价时订单数是按单算还是按行算",
+      "expected": "avg-order-value",
+      "got": [
+        "avg-order-value",
+        "valid-sales",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "复购率的分母，是全部客户还是只能认出来的那些客户",
+      "expected": "repurchase",
+      "got": [
+        "repurchase",
+        "revenue-share-ranking",
+        "avg-order-value"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "拿半年的复购率跟两年的直接比，公平吗",
+      "expected": "repurchase",
+      "got": [
+        "repurchase",
+        "revenue-share-ranking"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "退货率到底拿什么除以什么，听说有两种算法",
+      "expected": "returns-cancellations",
+      "got": [
+        "returns-cancellations",
+        "valid-sales",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "invoice_date这个字段长什么样，时间格式是啥样的",
+      "expected": "field-dictionary",
+      "got": [
+        "field-dictionary",
+        "field-dictionary",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "对照的那个月销售额是零，增长率是不是就填零",
+      "expected": "yoy-growth",
+      "got": [
+        "yoy-growth",
+        "valid-sales",
+        "revenue-share-ranking"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "某个月的数突然蹿得老高，怎么判断它是不是异常点",
+      "expected": "anomaly-detection",
+      "got": [
+        "anomaly-detection",
+        "yoy-growth"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "判断异常为啥不用平均数加标准差，非要用中位数那一套",
+      "expected": "anomaly-detection",
+      "got": [
+        "anomaly-detection",
+        "avg-order-value",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "这批零售数据是哪来的，里面的钱是人民币吗",
+      "expected": "data-scope",
+      "got": [
+        "data-scope",
+        "yoy-growth"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "只看前十名的时候算占比，分母用前十名的合计还是全部的合计",
+      "expected": "revenue-share-ranking",
+      "got": [
+        "revenue-share-ranking",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "两个国家销售额一模一样并列了，排名顺序会不会每次都不一样",
+      "expected": "revenue-share-ranking",
+      "got": [
+        "revenue-share-ranking",
+        "customer-country-dimensions",
+        "customer-country-dimensions"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "按国家算销售额时，没客户编号的那些行要不要剔掉",
+      "expected": "customer-country-dimensions",
+      "got": [
+        "customer-country-dimensions",
+        "revenue-share-ranking",
+        "valid-sales"
+      ],
+      "rank": 1,
+      "hit": true
+    },
+    {
+      "question": "客户数、订单数、商品数，分别按哪个字段去重数",
+      "expected": "customer-country-dimensions",
+      "got": [
+        "customer-country-dimensions",
+        "avg-order-value",
+        "field-dictionary"
+      ],
+      "rank": 1,
+      "hit": true
+    }
+  ]
+}

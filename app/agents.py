@@ -85,8 +85,9 @@ def _get_default_kb():
     if _default_kb is None:
         with _kb_lock:
             if _default_kb is None:
+                from .embedding import embedder_from_env
                 from .rag import KnowledgeBase
-                _default_kb = KnowledgeBase()
+                _default_kb = KnowledgeBase(embedder=embedder_from_env())
     return _default_kb
 
 class InsightFlow:

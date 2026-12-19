@@ -1,6 +1,6 @@
 # InsightFlow — 企业级智能数据分析与决策支持平台
 
-> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 427 passed；NL2SQL 37题正确37/37，扩展回归26/26（scripts/eval_expanded.py，与功能同批写定非留出集），留出集首跑 19/20（修复预测拒绝后 20/20）；RAG 30题 Recall@3 29/30、MRR 0.933（回归8/8、留出7/8、扩题14/14），拒答5/5。新增 CSV 数据集上传画像/聚合、报告导出（MD/HTML/CSV）、月份表达式索引（月度趋势 855→185ms 实测）、无 key 规则扩展（双维度/多指标/阈值/累计移动平均/新增客户等）与本地 Ollama 模型可选路径。
+> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 471 passed；NL2SQL 37题正确37/37，扩展回归26/26（scripts/eval_expanded.py，与功能同批写定非留出集），留出集首跑 19/20（修复预测拒绝后 20/20）；RAG 30题 Recall@3 29/30、MRR 0.933（回归8/8、留出7/8、扩题14/14），拒答5/5。新增 CSV 数据集上传画像/聚合、报告导出（MD/HTML/CSV）、月份表达式索引（月度趋势 855→185ms 实测）、无 key 规则扩展（双维度/多指标/阈值/累计移动平均/新增客户等）与本地 Ollama 模型可选路径。
 
 ## 原项目说明
 
@@ -16,7 +16,7 @@ FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 | 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
 | 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
 | 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
-| 测试 | 427 个 pytest 用例全部通过 (2026-12-19 实测), 含恶意/非法 SQL 拒绝、资源绕过、RAG 引用接入、限流、LLM 非法 SQL 回退与无 key 规则扩展回归用例；CI 见 .github/workflows/ci.yml |
+| 测试 | 471 个 pytest 用例全部通过 (2026-12-19 实测), 含恶意/非法 SQL 拒绝、资源绕过、RAG 引用接入、限流、LLM 非法 SQL 回退与无 key 规则扩展回归用例；CI 见 .github/workflows/ci.yml |
 | 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
 
 ## 数据
@@ -52,7 +52,7 @@ flowchart LR
     SCHEMA["schema.py 白名单<br/>唯一事实来源"] -.-> NL
     SCHEMA -.-> GUARD
     API -->|"GET /dictionary /quality"| QUALITY["quality 数据字典<br/>与质量报告"]
-    API -->|"POST /rag/search 等"| RAG["rag 业务口径检索<br/>TF-IDF + BM25 + RRF"]
+    API -->|"POST /rag/search 等"| RAG["rag 业务口径检索<br/>TF-IDF + BM25 (+可选向量) + RRF"]
 ```
 
 | 模块 | 职责 |
@@ -64,7 +64,8 @@ flowchart LR
 | `app/conclusion.py` | 结果集 → 文字结论 (单值/排名首位/峰谷/首尾变化) |
 | `app/agents.py` | 多智能体编排 (Planner/SQL/Analyst/Verifier/Visualizer/Reporter)、会话追问继承 (年份/年月/半年/国家)、每步 trace |
 | `app/analytics.py` | 确定性分析引擎: 描述统计、环比/同比、趋势、异常点、相关性、排名 (纯标准库) |
-| `app/rag.py` | 业务口径 RAG: 文档切块、中文 bigram 分词、TF-IDF + BM25 两路打分、RRF 融合, 无关问题拒答 |
+| `app/rag.py` | 业务口径 RAG: 文档切块、中文 bigram 分词、TF-IDF + BM25 两路打分、RRF 融合, 无关问题拒答; 可选向量路见 `app/embedding.py` |
+| `app/embedding.py` | 可选本地语义 embedding (fastembed/ONNX, 默认关闭): 启用后三路 RRF 混合检索, 模型不可用自动回退词法路径 |
 | `app/quality.py` | 数据字典与数据质量报告 (缺失/取消单占比等, 只读 SQL) |
 | `app/datasets.py` | CSV 数据集: 解析/类型推断/画像/分组聚合 (限额与列名白名单) |
 | `app/report.py` | 报告渲染: Markdown/HTML/CSV (转义与公式注入防护) |
@@ -130,7 +131,7 @@ flowchart LR
 | GET | `/dictionary` | 数据字典: 表/字段、有效销售口径、币种与数据范围 |
 | GET | `/quality` | 数据质量报告: 总行数、客户/商品缺失、非正数量/单价、取消单占比等 |
 | POST | `/rag/search` | `{"query": "有效销售口径", "k": 3}` 业务口径检索; 无命中时 `refused: true` |
-| GET | `/rag/stats` | 知识库文档/chunk 统计 |
+| GET | `/rag/stats` | 知识库文档/chunk 统计, 含 `embedding` 启用状态/模型/维度/降级原因 |
 | POST | `/rag/docs` | 新增/更新口径文档 `{"id", "title", "text"}` (内置文档不可覆盖, 上限 500 篇) |
 | DELETE | `/rag/docs/{doc_id}` | 删除口径文档 (内置文档不可删除) |
 | DELETE | `/sessions/{session_id}` | 清除会话追问记忆 |
@@ -167,12 +168,19 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 # 3. 启动服务, 打开 http://localhost:8000
 .venv/bin/uvicorn app.main:app --port 8000
 
-# 4. 跑测试 (427 个)
+# 4. 跑测试 (471 个)
 .venv/bin/python -m pytest tests/ -q
 
 # 5. 跑 37 题评测, 明细写 eval/results.json
 .venv/bin/python scripts/eval.py
 ```
+
+可选向量检索: `pip install -r requirements-embedding.txt` 后设置
+`INSIGHTFLOW_EMBEDDING_MODEL=default` 启用本地 embedding 混合检索
+(bge-small-zh-v1.5 ONNX, 首次下载约 91MB 到 ~/.cache/insightflow-models,
+之后可离线, 无 key); 不设置则纯 TF-IDF/BM25, 模型不可用自动回退,
+状态见 `GET /rag/stats` 的 `embedding` 字段。对照评测:
+`.venv/bin/python scripts/eval_rag_embedding.py`。
 
 可选模型路径: 本地 Ollama 设置 `LLM_PROVIDER=ollama` (无需 key,
 见上「NL2SQL 三条路径」), 或云端设置 `LLM_API_KEY` (及可选的
@@ -222,7 +230,7 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 验证结果 (实测)
 
-- 测试 427/427 通过 (2026-12-19 实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+- 测试 471/471 通过 (2026-12-19 实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
   `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
   500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
   (`tests/test_edges.py`), 以及 LIMIT 等价写法封顶回归 (`tests/test_limit_guard.py`)。
@@ -264,8 +272,30 @@ curl -s -X POST http://127.0.0.1:8000/ask \
   非法 SQL 回退链路 (monkeypatch 模拟 HTTP 的回归测试覆盖),
   本机无 Ollama 且无可用 key, 未做真实模型端到端实测; 其输出
   与规则路径过同一套安全校验。
-- RAG 已接入 `/ask` 引用生成 (见上), 但仍是 TF-IDF/BM25 小语料
-  (内置 10 文档), 评测规模小, 不代表大规模语料效果。
+- RAG 已接入 `/ask` 引用生成 (见上); 默认 TF-IDF/BM25 小语料
+  (内置 10 文档), 评测规模小, 不代表大规模语料效果。可选向量路
+  (app/embedding.py, 默认关闭): 本地 ONNX 模型 bge-small-zh-v1.5
+  (512 维, 缓存约 91MB, 无 key、数据不出本机) 做三路 RRF 混合
+  检索, 模型/依赖不可用自动回退词法路径。同一 30 题集实测
+  (scripts/eval_rag_embedding.py, 2026-12-19): 混合与词法同为
+  Recall@3 29/30、MRR 0.933、拒答 5/5, 排名无变化——小语料上
+  向量路没有带来指标提升, 不宣称提升; 8 题集外口语改写探针
+  词法命中 3/8、混合 6/8, 价值在词面零重叠时的语义召回。
+  向量拒答阈值 0.48 在该 35 题上校准 (相关题最高余弦最低
+  0.555、拒答题最高 0.405), 换语料需重新校准。
 - 数据为 2009–2011 年零售流水, 金额 GBP; 客户 ID 缺失行不计入
   客户维度统计。
-- 单机 SQLite, 适合分析型只读问数; 并发写入与行级权限不在范围内。
+- 默认单机 SQLite, 适合分析型只读问数; 并发写入与行级权限不在范围内。
+- PostgreSQL 方言层 (app/dialect.py, 2026-12-19): 设置
+  INSIGHTFLOW_DATABASE_URL 后 /ask /query /quality /health 走 PG
+  (先跑 scripts/build_postgres.py 建表灌数; docker-compose 有可选
+  postgres profile), 未设置仍走 SQLite。规则 SQL 经等价翻译
+  (strftime/date/julianday/ROUND 双参/LIKE 大小写/LIMIT 逗号式/
+  ORDER BY NULL 序含窗口内) + PG 守卫复检 + 只读事务 +
+  statement_timeout 执行。真实 PG 16.2 已实测: 106 万行同题双库
+  对照与 1007 题句式扫掠 (868 执行成功/137 拒绝/2 报错已修复)、
+  API 端到端通过。已知残余差异: ROUND 半分边界/AVG 末位
+  (numeric vs double)、并列行顺序、无 NULLIF 除零 PG 报错、
+  date() 月末加月钳制、LLM 生成 SQL 在 HAVING/WHERE 用输出
+  别名时 PG 报错 (规则路径已重复表达式)。目标生产库仍需按
+  环境复验连接/权限/索引。
