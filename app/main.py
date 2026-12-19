@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field
 
 from .chart import chart_spec
 from .conclusion import conclude
-from .nl2sql import NlParseError, llm_available, nl2sql
+from .nl2sql import NlParseError, llm_available, llm_info, nl2sql
 from .schema import TABLES, schema_text
 from .sql_guard import SqlRejected, run_query
 from .agents import InsightFlow, clear_session
@@ -125,6 +125,14 @@ EXAMPLES = [
     "各国家销售额占比",
     "2011年每月销售额同比",
     "复购客户占比是多少",
+    "各国家每月销售额",
+    "销售额和订单数按月趋势",
+    "人均消费是多少",
+    "退货率是多少",
+    "销售额超过10万的国家有哪些",
+    "每月新增客户数",
+    "累计销售额按月",
+    "哪个时段销售额最高",
 ]
 
 
@@ -197,7 +205,7 @@ def health():
     except SqlRejected as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"status": "ok", "db": str(DB_PATH.name), **row,
-            "llm_enabled": llm_available()}
+            "llm_enabled": llm_available(), "llm": llm_info()}
 
 
 @app.get("/schema")

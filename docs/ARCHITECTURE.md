@@ -2,13 +2,13 @@
 
 ## 定位
 自然语言业务问题 -> 受限 SQL -> 只读查询 -> 确定性统计分析 -> 图表/结论/溯源。
-LLM 可选且只做 NL2SQL；所有数字由 SQL 与 Python 计算，可复现。
+模型可选 (本地 Ollama 无需 key / 云端 key) 且只做 NL2SQL；所有数字由 SQL 与 Python 计算，可复现。
 
 ## 模块
 | 模块 | 职责 |
 |---|---|
 | app/agents.py | Planner/SQL/Analyst/Verifier/Visualizer/Reporter 编排、trace、会话继承 |
-| app/nl2sql.py | LLM(OpenAI兼容,可选) + 规则意图解析回退，解析不了明确拒绝 |
+| app/nl2sql.py | 本地Ollama/云端LLM(OpenAI兼容,可选) + 规则意图解析回退 (多指标/双维度/阈值/累计等)，解析不了明确拒绝 |
 | app/sql_guard.py | 词法/白名单/LIMIT封顶 + SQLite mode=ro + authorizer + 10s熔断 |
 | app/analytics.py | 描述统计/环比/同比/趋势回归/MAD异常/Pearson/排名份额 |
 | app/rag.py | 业务口径知识库：chunk + TF-IDF/BM25 + RRF + 引用 + 无关拒答 |
@@ -33,7 +33,8 @@ POST /datasets /datasets/{id}/aggregate /report/export；GET /datasets /datasets
   注：高负载下曾有6题10s超时；月份表达式索引落地后月度查询走覆盖索引。
 - RAG 8题：Recall@3 8/8，MRR 0.938，scripts/eval_insightflow.py
 - API延迟样本：429/191/667ms，中位429ms（本机共享CPU，样本小）
-- pytest 234 passed（2026-12-18 CSV数据集/报告导出/RAG扩题/月份索引后）
+- pytest 427 passed（2026-12-18 无key规则扩展+本地模型可选后）
+- NL2SQL 扩展回归 26/26（scripts/eval_expanded.py，与功能同批写定非留出集）
 - RAG 30题：Recall@3 29/30、MRR 0.933、NDCG@3 0.942，拒答 5/5，scripts/eval_rag.py
 - 月份索引 idx_valid_month：月度趋势全量 855→185ms、2011逐月 652→117ms
   （106万行实测中位数，scripts/add_month_index.py 幂等迁移+计时）
@@ -41,6 +42,6 @@ POST /datasets /datasets/{id}/aggregate /report/export；GET /datasets /datasets
 ## 已知问题/技术债
 - 前端为原生JS单页而非React+TS（无构建、部署简单，功能完整；规模化再迁移）
 - SQLite 单表；PostgreSQL 需替换 sql_guard 方言层
-- 规则NL2SQL覆盖经营句式，长尾问题靠LLM路径（非法SQL已回退规则）且未做真实key端到端评测
+- 规则NL2SQL覆盖经营句式（含多指标/双维度/阈值/累计/新增客户），长尾问题靠模型路径（本地Ollama可选、非法SQL已回退规则），真实模型端到端未测（本机无Ollama无key）
 - RAG为本地TF-IDF/BM25非向量embedding，小语料指标不代表大规模效果
-- Docker镜像未在本机实际build验证（无docker环境时以Dockerfile静态审查为准）
+- Docker镜像未实际build验证（本机无Docker）；2026-12-18 已做静态审查修复（生产依赖拆出pytest、.dockerignore排除resume/私下文件、健康检查超时）并以镜像COPY清单隔离staging+全新venv实跑/health、/ask冒烟通过，真实build仍待有Docker环境验证

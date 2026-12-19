@@ -1,5 +1,14 @@
 .venv/
-__pycache__/
+**/__pycache__/
 .pytest_cache/
 data/
 eval/
+tests/
+docs/
+screenshots/
+resume/
+.github/
+.env
+.env.*
+!.env.example
+*.md

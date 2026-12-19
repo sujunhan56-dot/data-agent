@@ -7,7 +7,9 @@ import re
 
 _MONTH = re.compile(r"^\d{4}-\d{2}$")
 _MONEY_COLS = {"revenue", "avg_order_value", "avg_price", "return_amount",
-               "value", "prev_value", "prev_year_value"}
+               "value", "prev_value", "prev_year_value", "avg_customer_value",
+               "max_price", "min_price", "max_line_revenue", "daily_revenue",
+               "monthly_revenue", "cumulative_value"}
 
 
 def _fmt(col: str, v) -> str:
@@ -20,7 +22,7 @@ def _fmt(col: str, v) -> str:
         s = f"{v:,}"
     else:
         return str(v)
-    return f"£{s}" if col in _MONEY_COLS else s
+    return f"£{s}" if col in _MONEY_COLS or col.startswith("moving_avg") else s
 
 
 def conclude(columns: list[str], rows: list[list], intent: dict | None = None) -> str:
@@ -40,13 +42,25 @@ def conclude(columns: list[str], rows: list[list], intent: dict | None = None) -
         parts = [f"{c}={_fmt(c, v)}" for c, v in zip(columns, rows[0])]
         return "查询结果: " + ", ".join(parts) + "。"
 
+    # 双维度 (月份×国家等): 首位组合陈述, 不套单维度模板
+    if "×" in str((intent or {}).get("dimension") or "") \
+            and len(columns) >= 3 \
+            and all(isinstance(r[2], (int, float)) for r in rows):
+        top = max(rows, key=lambda r: r[2])
+        return (f"共 {len(rows)} 行, {metric}最高组合是 {top[0]} / {top[1]}"
+                f"({_fmt(columns[2], top[2])})。")
+
     labels = [str(r[0]) for r in rows]
-    values = [r[1] if len(r) > 1 else None for r in rows]
+    # 累计/移动平均的结论看最后一列, 不是原始 value 列
+    vcol = 2 if len(columns) >= 3 and (
+        columns[2] == "cumulative_value"
+        or columns[2].startswith("moving_avg")) else 1
+    values = [r[vcol] if len(r) > vcol else None for r in rows]
     if not all(isinstance(v, (int, float)) for v in values):
         return f"共返回 {len(rows)} 行结果。"
 
-    col = columns[1]
-    if all(_MONTH.match(x) for x in labels):
+    col = columns[vcol]
+    if all(_MONTH.match(x) for x in labels) and labels == sorted(labels):
         peak = max(range(len(rows)), key=lambda i: values[i])
         trough = min(range(len(rows)), key=lambda i: values[i])
         text = (f"共 {len(rows)} 个月, {metric}峰值在 {labels[peak]}"

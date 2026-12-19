@@ -10,7 +10,7 @@
         "question": "2011年英国总收入",
         "category": "换说法",
         "check": "scalar",
-        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' AND country = 'United Kingdom' LIMIT 1",
+        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') AND country = 'United Kingdom' LIMIT 1",
         "intent": {
           "metric": "销售额",
           "dimension": null,
@@ -23,7 +23,7 @@
         "question": "法国2010年订单量",
         "category": "换说法",
         "check": "scalar",
-        "sql": "SELECT COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2010' AND country = 'France' LIMIT 1",
+        "sql": "SELECT COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2010-01-01' AND invoice_date < '2011-01-01' AND strftime('%Y-%m', invoice_date) >= '2010-01' AND strftime('%Y-%m', invoice_date) < '2011-01') AND country = 'France' LIMIT 1",
         "intent": {
           "metric": "订单数",
           "dimension": null,
@@ -36,7 +36,7 @@
         "question": "2011年下半年总销售额",
         "category": "组合过滤",
         "check": "scalar",
-        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' AND CAST(strftime('%m', invoice_date) AS INTEGER) >= 7 LIMIT 1",
+        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-07-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-07' AND strftime('%Y-%m', invoice_date) < '2012-01') LIMIT 1",
         "intent": {
           "metric": "销售额",
           "dimension": null,
@@ -101,7 +101,7 @@
         "question": "2011年12月销售额是多少",
         "category": "年月",
         "check": "scalar",
-        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y-%m', invoice_date) = '2011-12' LIMIT 1",
+        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-12-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-12' AND strftime('%Y-%m', invoice_date) < '2012-01') LIMIT 1",
         "intent": {
           "metric": "销售额",
           "dimension": null,
@@ -127,7 +127,7 @@
         "question": "2010年退货金额",
         "category": "退货",
         "check": "scalar",
-        "sql": "SELECT ROUND(SUM(revenue),2) AS return_amount FROM transactions WHERE (quantity < 0 OR invoice LIKE 'C%') AND strftime('%Y', invoice_date) = '2010' LIMIT 1",
+        "sql": "SELECT ROUND(SUM(revenue),2) AS return_amount FROM transactions WHERE (quantity < 0 OR invoice LIKE 'C%') AND (invoice_date >= '2010-01-01' AND invoice_date < '2011-01-01' AND strftime('%Y-%m', invoice_date) >= '2010-01' AND strftime('%Y-%m', invoice_date) < '2011-01') LIMIT 1",
         "intent": {
           "metric": "退货金额",
           "dimension": null,
@@ -153,20 +153,20 @@
         "question": "星期几订单数最高",
         "category": "排名",
         "check": "first",
-        "sql": "SELECT CASE CAST(strftime('%w', invoice_date) AS INTEGER) WHEN 0 THEN '周日' WHEN 1 THEN '周一' WHEN 2 THEN '周二' WHEN 3 THEN '周三' WHEN 4 THEN '周四' WHEN 5 THEN '周五' ELSE '周六' END AS weekday, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' GROUP BY weekday ORDER BY orders DESC LIMIT 100",
+        "sql": "SELECT CASE CAST(strftime('%w', invoice_date) AS INTEGER) WHEN 0 THEN '周日' WHEN 1 THEN '周一' WHEN 2 THEN '周二' WHEN 3 THEN '周三' WHEN 4 THEN '周四' WHEN 5 THEN '周五' ELSE '周六' END AS weekday, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' GROUP BY weekday ORDER BY orders DESC LIMIT 1",
         "intent": {
           "metric": "订单数",
           "dimension": "星期",
-          "limit": 100
+          "limit": 1
         },
-        "rows": 7,
+        "rows": 1,
         "passed": true
       },
       {
         "question": "德国2011年上半年销售额",
         "category": "组合过滤",
         "check": "scalar",
-        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' AND CAST(strftime('%m', invoice_date) AS INTEGER) <= 6 AND country = 'Germany' LIMIT 1",
+        "sql": "SELECT ROUND(SUM(revenue),2) AS revenue FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2011-07-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2011-07') AND country = 'Germany' LIMIT 1",
         "intent": {
           "metric": "销售额",
           "dimension": null,
@@ -218,7 +218,7 @@
         "question": "2011年每月订单数趋势",
         "category": "趋势",
         "check": "rows",
-        "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND strftime('%Y', invoice_date) = '2011' GROUP BY month ORDER BY month ASC LIMIT 100",
+        "sql": "SELECT strftime('%Y-%m', invoice_date) AS month, COUNT(DISTINCT invoice) AS orders FROM transactions WHERE quantity > 0 AND price > 0 AND invoice NOT LIKE 'C%' AND (invoice_date >= '2011-01-01' AND invoice_date < '2012-01-01' AND strftime('%Y-%m', invoice_date) >= '2011-01' AND strftime('%Y-%m', invoice_date) < '2012-01') GROUP BY month ORDER BY month ASC LIMIT 100",
         "intent": {
           "metric": "订单数",
           "dimension": "月份",
@@ -252,7 +252,7 @@
         "category": "边界",
         "check": "reject",
         "passed": true,
-        "error": "没听懂指标。可以问: 销售额/订单数/客户数/销量/客单价/退货, 例如「2011年每月销售额趋势」「销售额最高的10个国家」"
+        "error": "没听懂指标。可以问: 销售额/订单数/客户数/销量/客单价/人均消费/退货率/商品种类数等, 例如「2011年每月销售额趋势」「销售额最高的10个国家」「各国家每月销售额和订单数」"
       }
     ]
   },

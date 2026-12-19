@@ -30,7 +30,7 @@ KEYWORDS = {
     "between", "case", "when", "then", "else", "end", "distinct", "all",
     "with", "recursive", "asc", "desc", "exists", "cast", "collate",
     "nocase", "escape", "over", "partition", "rows", "range",
-    "preceding", "following", "unbounded", "current", "integer", "real",
+    "preceding", "following", "unbounded", "current", "row", "integer", "real",
     "text", "numeric",
 }
 _TOKEN = re.compile(

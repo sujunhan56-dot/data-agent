@@ -1,6 +1,6 @@
 # InsightFlow — 企业级智能数据分析与决策支持平台
 
-> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 234 passed；NL2SQL 37题正确37/37，留出集首跑 19/20（修复预测拒绝后 20/20）；RAG 30题 Recall@3 29/30、MRR 0.933（回归8/8、留出7/8、扩题14/14），拒答5/5。新增 CSV 数据集上传画像/聚合、报告导出（MD/HTML/CSV）、月份表达式索引（月度趋势 855→185ms 实测）。
+> 原经营数据 Agent 升级版：多智能体编排（Planner/SQL/Analyst/Verifier/Visualizer/Reporter）+ 确定性分析引擎 + 业务口径 RAG + 数据质量。架构与评测见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。测试 427 passed；NL2SQL 37题正确37/37，扩展回归26/26（scripts/eval_expanded.py，与功能同批写定非留出集），留出集首跑 19/20（修复预测拒绝后 20/20）；RAG 30题 Recall@3 29/30、MRR 0.933（回归8/8、留出7/8、扩题14/14），拒答5/5。新增 CSV 数据集上传画像/聚合、报告导出（MD/HTML/CSV）、月份表达式索引（月度趋势 855→185ms 实测）、无 key 规则扩展（双维度/多指标/阈值/累计移动平均/新增客户等）与本地 Ollama 模型可选路径。
 
 ## 原项目说明
 
@@ -16,7 +16,7 @@ FastAPI 后端 + 单页前端 (原生 JS/canvas, 无第三方前端依赖)。
 | 有效销售口径 | 1,041,670 行参与经营指标, 总销售额 £20,972,594.57 |
 | 数据库文件 | `data/retail.db` 约 384 MB, 不入库 (见 `.gitignore`), 由 `scripts/build_db.py` 本地重建 |
 | 评测 | 37 题: 执行成功 35/37, 结果正确 37/37 (含 2 题预测/归因按设计拒绝) |
-| 测试 | 234 个 pytest 用例全部通过 (2026-12-18 实测), 含恶意/非法 SQL 拒绝、资源绕过、RAG 引用接入、限流与 LLM 非法 SQL 回退回归用例；CI 见 .github/workflows/ci.yml |
+| 测试 | 427 个 pytest 用例全部通过 (2026-12-19 实测), 含恶意/非法 SQL 拒绝、资源绕过、RAG 引用接入、限流、LLM 非法 SQL 回退与无 key 规则扩展回归用例；CI 见 .github/workflows/ci.yml |
 | 查询耗时 | 典型问句 `elapsed_ms` 约 0.6–3.8 秒 (2026-12-17 本机共享 CPU 高负载下复测; 国家维度走覆盖索引较快, 按月 `strftime` 分组需扫描有效销售行较慢); 单查询 10 秒超时熔断 |
 
 ## 数据
@@ -71,18 +71,36 @@ flowchart LR
 | `app/main.py` | FastAPI 接口与前端托管 |
 | `static/index.html` | 问数页面, canvas 绘制折线/柱状图 |
 
-### NL2SQL 两条路径
+### NL2SQL 三条路径
 
-1. **LLM 路径**: 设置环境变量 `LLM_API_KEY` 后启用 (`LLM_BASE_URL` /
-   `LLM_MODEL` 可选), 提示词只提供白名单 schema 与口径, 要求输出单条
-   SELECT; 调用失败、或返回 SQL 未通过安全校验时自动回退规则路径,
-   响应 `engine` 标注 `rule(fallback)`、`intent.fallback_reason` 记录原因;
-   预测/归因类问题在调用 LLM 前即拒绝。
-2. **规则路径** (无 key 时默认, 不调用任何外部服务): 指标 (销售额/
-   订单数/客户数/销量/客单价/平均单价/退货金额/退货订单数) × 维度
-   (月/季/年/星期/国家/商品/客户) × 过滤 (年/年月/半年/国家/海外/
-   客户 ID/商品关键词) × 形态 (Top N/占比/同比/环比/复购率/两期对比)。
-   解析不了、或属于预测/归因类问题, 返回 422 并说明原因, 不猜测。
+1. **本地模型路径** (可选, 无需 key): 本机装 Ollama 并
+   `ollama pull qwen2.5:7b` 后, 设置 `LLM_PROVIDER=ollama`
+   (或 `OLLAMA_MODEL=qwen2.5:7b`) 启动, 走本机
+   `http://127.0.0.1:11434/v1` 的 OpenAI 兼容接口, 数据不出本机,
+   响应 `engine` 标注 `llm(local)`。本机无 Ollama, 此路径仅以
+   monkeypatch 模拟 HTTP 回归, 未做真实模型端到端实测。
+2. **云端 LLM 路径**: 设置环境变量 `LLM_API_KEY` 后启用
+   (`LLM_BASE_URL` / `LLM_MODEL` 可选), 提示词只提供白名单
+   schema 与口径, 要求输出单条 SELECT。
+   两条模型路径共用回退: 调用失败、或返回 SQL 未通过安全校验时
+   自动回退规则路径, 响应 `engine` 标注 `rule(fallback)`、
+   `intent.fallback_reason` 记录原因; 预测/归因类问题在调用
+   模型前即拒绝。
+3. **规则路径** (无 key 无模型时默认, 不调用任何服务): 指标
+   (销售额/订单数/客户数/销量/客单价/平均单价/人均消费/每单件数/
+   人均订单/商品种类数/国家数/最高最低单价/日均月均/退货金额/
+   退货订单数/退货率) × 维度 (日/周/月/季/年/星期/小时/时段/
+   工作日周末/上下半年/价格区间/商品编码/国家/商品/客户, 支持
+   双维度如「各国家每月销售额」) × 过滤 (年/年月/季度/半年/
+   日期区间/最近N月/今年去年/国家中英文名/海外/周末工作日/
+   上午下午晚上/客户 ID/商品编码/商品关键词) × 形态 (Top N
+   含中文数字/占比/同比/环比/复购/一次性/高频客户/新增客户/
+   累计/移动平均/阈值筛选如「销售额超过10万的国家」/多指标同查
+   如「各国家销售额和订单数」/两期对比)。人均类指标分子只算
+   可识别客户与分母一致; 退货率分母为全部订单; 最近N月相对
+   数据集最大日期、今年/去年相对数据集最后年份 2011, intent
+   里标注口径。解析不了、或属于预测/归因类问题, 返回 422 并
+   说明原因, 不猜测、不静默答错口径。
 
 ### SQL 安全校验 (三层)
 
@@ -139,7 +157,8 @@ sql_guard 复检/行数上限/有限值/结果非空)、`trace` (各 agent 耗�
 
 ```bash
 # 1. 建虚拟环境并装依赖
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+# 只运行服务装 requirements.txt；跑测试装 requirements-dev.txt（含 pytest）
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
 # 2. 建库: 下载原始 zip (45.6 MB) 并生成 data/retail.db (约 384 MB)
 #    已有 data/retail.db 可跳过; 该文件不入库, 克隆后必须执行这一步
@@ -148,18 +167,22 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 # 3. 启动服务, 打开 http://localhost:8000
 .venv/bin/uvicorn app.main:app --port 8000
 
-# 4. 跑测试 (234 个)
+# 4. 跑测试 (427 个)
 .venv/bin/python -m pytest tests/ -q
 
 # 5. 跑 37 题评测, 明细写 eval/results.json
 .venv/bin/python scripts/eval.py
 ```
 
-可选 LLM 路径: 启动前设置环境变量 `LLM_API_KEY` (及可选的
-`LLM_BASE_URL`、`LLM_MODEL`); 不设置则全程走规则路径, 不发外部请求。
+可选模型路径: 本地 Ollama 设置 `LLM_PROVIDER=ollama` (无需 key,
+见上「NL2SQL 三条路径」), 或云端设置 `LLM_API_KEY` (及可选的
+`LLM_BASE_URL`、`LLM_MODEL`); 都不设置则全程走规则路径, 不发请求。
+`/health` 的 `llm` 字段报告当前模型 provider/model/是否本地。
 
-Docker: `docker build -t data-agent . && docker run -p 8000:8000 -v $PWD/data:/app/data data-agent`
-(本机无 Docker, 构建未实测; 数据目录需挂载或先建库。)
+Docker: `docker build -t data-agent . && docker run -p 8000:8000 -v $PWD/data:/app/data:ro data-agent`
+(本机无 Docker, 镜像 build 未实测; 2026-12-18 以镜像 COPY 清单隔离 staging +
+全新 venv 只装生产依赖实跑冒烟: 无数据挂载 /health 503, 挂载后 /health、/、/ask 均 200。
+数据目录需挂载或先建库; 生产依赖不含 pytest, 见 requirements-dev.txt。)
 
 ## 运行示例
 
@@ -199,7 +222,7 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 验证结果 (实测)
 
-- 测试 234/234 通过 (2026-12-18 实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
+- 测试 427/427 通过 (2026-12-19 实测, 见 docs/TEST_REPORT.md), 含恶意/非法 SQL 拒绝用例 (删改/多语句/系统表/
   `readfile`/注释注入/CTE 内嵌 DELETE/UNION/未知字段等), 以及 LIMIT
   500/501 边界、字面量内禁止词、图表推断回退、结论模板分支等边界用例
   (`tests/test_edges.py`), 以及 LIMIT 等价写法封顶回归 (`tests/test_limit_guard.py`)。
@@ -228,15 +251,19 @@ curl -s -X POST http://127.0.0.1:8000/ask \
 
 ## 局限
 
-- 规则路径覆盖单指标单维度及占比/同比/环比/复购等固定形态;
-  复合条件 (如「订单数超过 100 的国家里客单价最高」)、多表关联、
-  自由表述的同义句式不在覆盖内, 会被拒绝或需走 LLM 路径。
+- 规则路径覆盖单/多指标、单/双维度及占比/同比/环比/复购/累计/
+  移动平均/阈值筛选等固定形态 (扩展回归 26/26, 与功能同批写定
+  非留出集); 三维分组、多指标同比/占比、嵌套复合条件
+  (如「订单数超过 100 的国家里客单价最高」)、多表关联、自由
+  表述的同义句式不在覆盖内, 会被拒绝或需走模型路径。双维度
+  组合与日序列可能超过 500 行上限截断, intent.note 标注。
 - 商品维度按商品名称 (description) 分组, 同名不同编码会合并;
   `Manual`、`DOTCOM POSTAGE` 等非商品行也在源数据内, 排名时会出现。
 - 2011-12 只有 12-01 至 12-09 的数据, 当月数值不可与整月直接比。
-- LLM 路径已实现提示词与 SQL 抽取/校验/非法 SQL 回退链路
-  (monkeypatch 模拟返回的回归测试覆盖), 无可用 key 时未做真实
-  端到端实测; 其输出与规则路径过同一套安全校验。
+- 模型路径 (本地 Ollama/云端) 已实现提示词与 SQL 抽取/校验/
+  非法 SQL 回退链路 (monkeypatch 模拟 HTTP 的回归测试覆盖),
+  本机无 Ollama 且无可用 key, 未做真实模型端到端实测; 其输出
+  与规则路径过同一套安全校验。
 - RAG 已接入 `/ask` 引用生成 (见上), 但仍是 TF-IDF/BM25 小语料
   (内置 10 文档), 评测规模小, 不代表大规模语料效果。
 - 数据为 2009–2011 年零售流水, 金额 GBP; 客户 ID 缺失行不计入
